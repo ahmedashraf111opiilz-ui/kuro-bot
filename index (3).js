@@ -12,7 +12,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { Quality, Ytdl } from "@distube/ytdl-core";
+import { Ytdl } from "@distube/ytdl-core";
 import * as K from "./kingdoms.js";
 
 /* ───────────────────────── Config ───────────────────────── */
@@ -97,11 +97,12 @@ async function setBotState(scope, off) {
   await writeJson(SETTINGS_FILE, groupSettings);
 }
 
-/* ───────────────────── Message look (design) ─────────────────────
-   Every message follows one simple layout:
-     ▍ *Title*
-     ╌╌╌╌╌╌╌╌╌╌╌╌╌
+/* ───────────────────── Message look (Christmas design) ─────────────────────
+   Every message follows one layout:
+     🎄 ▍ *Title* ▍ 🎄
+     ⭐💙🤍☃️🤍💙⭐
      plain lines
+     ❄️ ━━━━━━━━ ❄️
    RLM forces each line to start from the right, and LRE..PDF keeps a
    command such as ".متجر" looking exactly like it is typed.
 ──────────────────────────────────────────────────────────────── */
@@ -109,15 +110,21 @@ async function setBotState(scope, off) {
 const RLM = "\u200F";
 const LRE = "\u202A";
 const PDF = "\u202C";
-const MARK = "▍";
-const RULE = "╌╌╌╌╌╌╌╌╌╌╌╌╌";
+const MARK = "▍"; // also used to recognise the bot's own messages
+const RULE = "⭐💙🤍☃️🤍💙⭐";
+const FOOT = "❄️ ━━━━━━━━ ❄️";
 
 const ltr = text => LRE + text + PDF;
 
 function box(sock, title, lines = []) {
   const body = [...lines];
   while (body.length && body[0] === "") body.shift();
-  return [RLM + MARK + " *" + title + "*", RLM + RULE, ...body.map(l => (l ? RLM + l : ""))].join("\n");
+  return [
+    RLM + "🎄 " + MARK + " *" + title + "*",
+    RLM + RULE,
+    ...body.map(l => (l ? RLM + l : "")),
+    RLM + FOOT
+  ].join("\n");
 }
 
 /** Plain text that still starts from the right. */
@@ -366,50 +373,68 @@ const groupOnlyText = sock => plain("الأمر ده بيشتغل جوه الج�
 
 function menuText(sock) {
   const P = PREFIX;
-  const row = (cmd, desc) => RLM + ltr(P + cmd) + RLM + "   " + desc;
-  const head = title => ["", RLM + MARK + " *" + title + "*"];
+  const row = (cmd, desc) => RLM + "┃ 🔹 " + ltr(P + cmd) + RLM + "  ⟵  " + desc;
+  const table = (icon, title, rows) => [
+    "",
+    RLM + "┏━━━ " + icon + " *" + title + "* " + icon + " ━━━┓",
+    ...rows,
+    RLM + "┗━━━ 💙🤍💙🤍💙 ━━━┛"
+  ];
 
   return [
-    RLM + MARK + " *" + botName(sock) + "*",
-    RLM + RULE,
-    RLM + "البريفكس: " + ltr(". أو !"),
-    ...head("الممالك"),
-    row("مملكة", "شوف مملكتك أو مملكة حد (رد أو منشن)"),
-    row("متجر", "اشتري جنود وأسلحة ودفاعات"),
-    row("وحش", "حارب وحوش واكسب فلوس"),
-    row("هجوم @عضو", "غير على مملكة حد"),
-    row("طور", "طوّر قلعتك"),
-    row("تحويل @عضو 100", "حوّل فلوس لصاحبك"),
-    row("رهان 100 احمر", "احمر ولا ازرق، اكسب الضعف أو اخسر"),
-    row("ترتيب", "أقوى الممالك في الجروب"),
-    ...head("الألعاب"),
-    row("guess", "خمّن الرقم من 1 لـ 50"),
-    row("كتابة", "أسرع واحد يكتب كلمة الأنمي"),
-    row("تفكيك", "فكّك الكلمة حرف حرف"),
-    row("اعلام", "خمّن علم الدولة"),
-    RLM + ltr("..") + RLM + "   أعِد آخر لعبة خلصت",
-    ...head("الموسيقى"),
-    row("p اسم الأغنية", "بدوّر وببعتلك الأغنية"),
-    ...head("الإحصائيات والإنذارات"),
-    row("msg24", "رسايل الجروب في آخر 24 ساعة"),
-    row("انذاراتي", "شوف إنذاراتك"),
-    row("انذارات @عضو", "إنذارات عضو (منشن أو رقم أو رد)"),
-    row("s", "إنذار لعضو (للمشرفين)"),
-    row("us", "شيل إنذار من عضو (للمشرفين)"),
-    RLM + STRIKE_LIMIT + " إنذارات وبيتطرد تلقائي",
-    ...head("الإدارة (للمالك)"),
-    row("k", "طرد عضو (رد أو منشن)"),
-    row("a", "رفع مشرف"),
-    row("an", "خفض مشرف"),
-    row("d", "مسح رسالة (رد عليها)"),
-    row("add coin 500", "زوّد فلوس (منشن أو رقم أو رد)"),
-    row("منع_جهات", "حماية: جهات الاتصال ومنشن الجروب في الستوري"),
-    row("منع_جهات قفل", "إيقاف الحماية"),
-    row("بوت قفل / فتح", "تشغيل البوت وإيقافه (الجروبات، الخاص، كله)"),
-    row("games on / off", "تشغيل وإيقاف الألعاب هنا"),
+    RLM + "⠀⠀⠀⠀⭐",
+    RLM + "⠀⠀⠀🎄🎄",
+    RLM + "⠀⠀🎄🎄🎄",
+    RLM + "☃️🎁🎄🎄🎁☃️",
     "",
-    RLM + "للقائمة: " + ltr(P + "m"),
-    RLM + "صنع بواسطة " + CREATOR
+    RLM + MARK + " *" + botName(sock) + "* 🎅",
+    RLM + "🤍 *Merry Christmas* 💙",
+    RLM + "البريفكس: " + ltr(". أو !"),
+    ...table("🏰", "الممالك", [
+      row("مملكة", "مملكتك أو مملكة حد"),
+      row("متجر", "جنود وأسلحة ودفاعات"),
+      row("وحش", "حارب واكسب فلوس"),
+      row("هجوم @عضو", "غير على مملكة"),
+      row("طور", "طوّر قلعتك"),
+      row("تحويل @عضو 100", "حوّل فلوس"),
+      row("رهان 100 احمر", "احمر ولا ازرق"),
+      row("ترتيب", "أقوى الممالك")
+    ]),
+    ...table("⭐", "الألعاب", [
+      row("guess", "خمّن من 1 لـ 50"),
+      row("كتابة", "أسرع كتابة"),
+      row("تفكيك", "فكّك الكلمة"),
+      row("اعلام", "خمّن العلم"),
+      RLM + "┃ 🔹 " + ltr("..") + RLM + "  ⟵  أعِد آخر لعبة"
+    ]),
+    ...table("🔔", "الموسيقى", [row("play اسم الأغنية", "تحميل أغنية"), row("p اسم الأغنية", "اختصار")]),
+    ...table("❄️", "الإحصائيات والإنذارات", [
+      row("msg24", "رسايل آخر 24 ساعة"),
+      row("انذاراتي", "إنذاراتك"),
+      row("انذارات @عضو", "إنذارات عضو"),
+      row("s", "إنذار (للمشرفين)"),
+      row("us", "شيل إنذار (للمشرفين)"),
+      RLM + "┃ ⚠️ " + STRIKE_LIMIT + " إنذارات = طرد تلقائي"
+    ]),
+    ...table("☃️", "الكتم (للمالك والمشرفين)", [
+      row("mu @عضو", "كتم (منشن أو رقم أو رد)"),
+      row("unmu @عضو", "فك الكتم")
+    ]),
+    ...table("🎁", "الإدارة (للمالك)", [
+      row("k", "طرد عضو"),
+      row("a", "رفع مشرف"),
+      row("an", "خفض مشرف"),
+      row("d", "مسح رسالة (بالرد)"),
+      row("add coin 500", "زوّد فلوس"),
+      row("منع_جهات", "حماية الجروب"),
+      row("منع_جهات قفل", "إيقاف الحماية"),
+      row("بوت قفل / فتح", "إيقاف وتشغيل البوت"),
+      row("games on / off", "تشغيل وإيقاف الألعاب")
+    ]),
+    "",
+    RLM + "📜 للقائمة: " + ltr(P + "m"),
+    RLM + "✨ صنع بواسطة " + CREATOR,
+    RLM + "🎄⭐💙🤍☃️🤍💙⭐🎄"
   ].join("\n");
 }
 
@@ -865,12 +890,12 @@ async function handleReplay(sock, message, chat) {
   else await startQuiz(sock, message, kind, chat);
 }
 
-/* ───────────────────────── Music (p) ─────────────────────────
+/* ───────────────────────── Music (play / p) ─────────────────────────
    Search on YouTube, send the cover + title, then the audio.
-   The audio is fetched with the first method that works:
-     1) yt-dlp on the YouTube video   (best, if installed on the server)
-     2) ytdl-core on the YouTube video
-     3) yt-dlp on SoundCloud          (works even when YouTube blocks the server)
+     1) yt-dlp on the YouTube video
+     2) yt-dlp on SoundCloud (works even when YouTube blocks the server)
+   Server needs: Node 22+, yt-dlp installed as "yt-dlp[default]" (includes
+   the EJS solver scripts) and ffmpeg.
 ──────────────────────────────────────────────────────────────── */
 
 const yt = new Ytdl();
@@ -878,6 +903,7 @@ const PLAY_MAX_MINUTES = Math.max(1, Number(process.env.PLAY_MAX_MINUTES || 10))
 const PLAY_COOLDOWN_MS = 15000;
 const PLAY_OWNER_ONLY = process.env.PLAY_OWNER_ONLY === "1";
 const YTDLP = process.env.YTDLP_PATH || "yt-dlp";
+const FFMPEG_PATH = process.env.FFMPEG_PATH || ""; // optional: full path of the ffmpeg binary
 const COOKIES_FILE = path.resolve("./cookies.txt"); // optional: browser cookies exported as cookies.txt
 const TMP_DIR = path.join(os.tmpdir(), "kuro-play");
 let playBusy = false;
@@ -917,53 +943,75 @@ const AUDIO_TYPES = {
   opus: "audio/ogg; codecs=opus"
 };
 
-/** Downloads audio with yt-dlp. target = a video URL or a "scsearch1:name" search. Returns { buffer, ext }. */
+let ffmpegCheck = null;
+function hasFfmpeg() {
+  ffmpegCheck ||= new Promise(resolve => {
+    execFile(FFMPEG_PATH || "ffmpeg", ["-version"], error => resolve(!error));
+  });
+  return ffmpegCheck;
+}
+
+/** Options shared by every yt-dlp call. Uses the same Node binary that runs the bot (for EJS). */
+function ytDlpBaseArgs() {
+  const args = ["--ignore-config", "--no-warnings", "--js-runtimes", `node:${process.execPath}`, "--socket-timeout", "20"];
+  if (existsSync(COOKIES_FILE)) args.push("--cookies", COOKIES_FILE);
+  return args;
+}
+
+/** YouTube search: ytdl-core first, then yt-dlp's own search. */
+async function searchYouTube(query) {
+  try {
+    const hits = await yt.search(query, { limit: 8 });
+    if (hits?.length) return hits;
+  } catch (error) {
+    console.error("[play] ytdl-core search failed:", shortError(error));
+  }
+  const { stdout } = await runYtDlp([...ytDlpBaseArgs(), "--flat-playlist", "--dump-single-json", `ytsearch8:${query}`], 40000);
+  return (JSON.parse(stdout).entries || []).map(e => ({
+    id: e.id,
+    title: e.title,
+    lengthSeconds: e.duration,
+    author: { name: e.channel || e.uploader },
+    url: `https://www.youtube.com/watch?v=${e.id}`,
+    thumbnails: e.thumbnails,
+    isLive: e.live_status === "is_live",
+    isUpcoming: e.live_status === "is_upcoming"
+  }));
+}
+
+/** Downloads audio with yt-dlp. target = a video URL or a "scsearchN:name" search. Returns { buffer, ext }. */
 async function ytDlpAudio(target, tag, timeoutMs) {
   await fs.mkdir(TMP_DIR, { recursive: true });
   const base = `${tag}-${Date.now()}`;
-  const baseArgs = [
+  const args = [
+    ...ytDlpBaseArgs(),
     "--no-playlist",
-    "--no-warnings",
     "--max-filesize", "45M",
-    "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+    "--match-filter", `!is_live & duration<=?${PLAY_MAX_MINUTES * 60}`,
+    "--max-downloads", "1",
+    "-f", "bestaudio[ext=m4a]/bestaudio/best",
     "-o", path.join(TMP_DIR, `${base}.%(ext)s`)
   ];
-  if (existsSync(COOKIES_FILE)) baseArgs.push("--cookies", COOKIES_FILE);
+  if (await hasFfmpeg()) {
+    args.push("-x", "--audio-format", "m4a");
+    if (FFMPEG_PATH) args.push("--ffmpeg-location", FFMPEG_PATH);
+  }
 
   try {
     try {
-      await runYtDlp(["--js-runtimes", "node", ...baseArgs, target], timeoutMs);
+      await runYtDlp([...args, "--", target], timeoutMs);
     } catch (error) {
-      // very old yt-dlp builds do not know --js-runtimes
-      if (!/no such option|unrecognized arguments/i.test(error.stderr || "")) throw error;
-      await runYtDlp([...baseArgs, target], timeoutMs);
+      if (error.code !== 101) throw error; // 101 = stopped by --max-downloads after success
     }
-    const file = (await fs.readdir(TMP_DIR)).find(f => f.startsWith(base + "."));
+    const file = (await fs.readdir(TMP_DIR)).find(f => f.startsWith(base + ".") && !/\.(part|ytdl)$/.test(f));
     if (!file) throw new Error("yt-dlp finished but no file was created");
-    const full = path.join(TMP_DIR, file);
-    const buffer = await fs.readFile(full);
-    await fs.unlink(full).catch(() => {});
+    const buffer = await fs.readFile(path.join(TMP_DIR, file));
     return { buffer, ext: path.extname(file).slice(1).toLowerCase() };
   } finally {
-    // clean leftovers of a failed run
+    // clean up, also after a failed run
     try {
       for (const f of await fs.readdir(TMP_DIR)) if (f.startsWith(base + ".")) await fs.unlink(path.join(TMP_DIR, f));
     } catch {}
-  }
-}
-
-async function ytdlCoreAudio(videoId, timeoutMs) {
-  const stream = yt.download(videoId, {
-    quality: Quality.HighestAudio,
-    filter: { hasAudio: true, hasVideo: false, audioCodec: "mp4a" }
-  });
-  const timer = setTimeout(() => stream.destroy(new Error("Download timed out")), timeoutMs);
-  try {
-    const chunks = [];
-    for await (const chunk of stream) chunks.push(chunk);
-    return { buffer: Buffer.concat(chunks), ext: "m4a" };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -972,10 +1020,10 @@ const shortError = error => String(error?.stderr || error?.message || error).tri
 async function fetchAudio(video, query) {
   const attempts = [];
   if (video) {
-    attempts.push(["yt-dlp (YouTube)", () => ytDlpAudio(video.url || `https://www.youtube.com/watch?v=${video.id}`, "yt", 70000)]);
-    attempts.push(["ytdl-core (YouTube)", () => ytdlCoreAudio(video.id, 45000)]);
+    const url = video.url || `https://www.youtube.com/watch?v=${video.id}`;
+    attempts.push(["yt-dlp (YouTube)", () => ytDlpAudio(url, "yt", 120000)]);
   }
-  attempts.push(["yt-dlp (SoundCloud)", () => ytDlpAudio(`scsearch1:${query}`, "sc", 70000)]);
+  attempts.push(["yt-dlp (SoundCloud)", () => ytDlpAudio(`scsearch5:${query}`, "sc", 90000)]);
 
   for (const [name, run] of attempts) {
     try {
@@ -993,7 +1041,7 @@ async function handlePlay(sock, message, args, groupJid) {
   const query = args.join(" ").trim();
 
   if (!query) {
-    return say([`اكتب اسم الأغنية بعد الأمر:`, ltr(`${PREFIX}p Believer Imagine Dragons`)]);
+    return say([`اكتب اسم الأغنية بعد الأمر:`, ltr(`${PREFIX}play Believer Imagine Dragons`)]);
   }
 
   const { jid } = senderTag(sock, message);
@@ -1008,7 +1056,7 @@ async function handlePlay(sock, message, args, groupJid) {
 
     let video = null;
     try {
-      const results = await yt.search(query, { limit: 8 });
+      const results = await searchYouTube(query);
       const maxSeconds = PLAY_MAX_MINUTES * 60;
       video = results.find(v => !v.isLive && !v.isUpcoming && v.lengthSeconds && v.lengthSeconds <= maxSeconds) || null;
     } catch (error) {
@@ -1482,7 +1530,7 @@ async function handleProtection(sock, message, groupJid, kind) {
   });
 }
 
-/** Admin or owner check for .s / .us. Replies once if the sender isn't allowed. */
+/** Admin or owner check for .s / .us / .mu / .unmu. Replies once if the sender isn't allowed. */
 async function requireAdmin(sock, message, chat, title) {
   const metadata = await getMetadata(sock, chat);
   if (!metadata) return null;
@@ -1494,7 +1542,7 @@ async function requireAdmin(sock, message, chat, title) {
   return metadata;
 }
 
-/** .s  — an admin warns a member (reply, mention or number). Replying also deletes that message. */
+/** .s  — warns a member (reply, mention or number). The owner may warn admins; admins may not. */
 async function handleWarnCommand(sock, message, args, groupJid) {
   const say = lines => reply(sock, groupJid, message, box(sock, "إنذار", ["", ...lines]));
 
@@ -1512,8 +1560,8 @@ async function handleWarnCommand(sock, message, args, groupJid) {
   }
 
   const target = found.participant;
-  if (isBotParticipant(sock, target) || isOwnerParticipant(target) || target.admin) {
-    await say(["مقدرش أدّي إنذار للبوت أو للمالك أو لمشرف."]);
+  if (isBotParticipant(sock, target) || isOwnerParticipant(target) || (target.admin && !isOwnerSender(message, metadata))) {
+    await say(["مقدرش أدّي إنذار للبوت أو للمالك، والمشرف مينفعش يتحذر غير من المالك."]);
     return;
   }
 
@@ -1527,13 +1575,13 @@ async function handleWarnCommand(sock, message, args, groupJid) {
     .trim();
 
   await giveStrike(sock, groupJid, metadata, target.id, {
-    headline: "{user} خد إنذار من مشرف.",
+    headline: target.admin ? "{user} خد إنذار من المالك." : "{user} خد إنذار من مشرف.",
     reason,
     deleteKey
   });
 }
 
-/** .us  — an admin removes one warning (or all with "كله") from a member. */
+/** .us  — removes one warning (or all with "كله"). Only the owner can touch an admin's warnings. */
 async function handleUnwarnCommand(sock, message, args, groupJid) {
   const say = (lines, mentions) => reply(sock, groupJid, message, box(sock, "شيل إنذار", ["", ...lines]), mentions);
 
@@ -1551,6 +1599,10 @@ async function handleUnwarnCommand(sock, message, args, groupJid) {
   }
 
   const target = found.participant;
+  if (target.admin && !isOwnerSender(message, metadata)) {
+    await say(["إنذارات المشرفين يشيلها المالك بس."]);
+    return;
+  }
   const key = strikeKeyFor(groupJid, target.id);
   const current = strikes[key] || 0;
   if (!current) {
@@ -1596,6 +1648,67 @@ async function handleWarningsView(sock, message, args, groupJid, own) {
 
   const count = strikes[strikeKeyFor(groupJid, target.id)] || 0;
   await say([`@${userPart(target.id)}`, `الإنذارات: ${count} من ${STRIKE_LIMIT}`], [target.id]);
+}
+
+/* ───────────────────────── Mute (mu / unmu) ─────────────────────────
+   Saved inside group-settings.json as: mutes = [ [all known ids of a member], ... ]
+──────────────────────────────────────────────────────────────── */
+
+const isMutedIds = (groupJid, ids) => (groupSettings[groupJid]?.mutes || []).some(entry => entry.some(id => ids.includes(id)));
+
+/** Deletes a muted member's message. Returns true if the message must be ignored. */
+async function enforceMute(sock, message, groupJid) {
+  if (message.key.fromMe || isChatDisabled(groupJid)) return false;
+  const ids = senderIds(message);
+  if (!isMutedIds(groupJid, ids) || ids.includes(ownerJid)) return false;
+  const silent = /^(protocolMessage|reactionMessage|encReactionMessage|senderKeyDistributionMessage|messageContextInfo|pollUpdateMessage|pinInChatMessage|keepInChatMessage)$/;
+  if (!Object.keys(unwrapMessage(message.message)).some(k => !silent.test(k))) return false;
+  await deleteMessage(sock, groupJid, message.key);
+  return true;
+}
+
+async function handleMuteCommand(sock, message, args, groupJid, mute) {
+  const title = mute ? "كتم 🔇" : "فك الكتم 🔔";
+  const say = (lines, mentions) => reply(sock, groupJid, message, box(sock, title, ["", ...lines]), mentions);
+
+  const metadata = await requireAdmin(sock, message, groupJid, title);
+  if (!metadata) return;
+
+  const found = resolveMember(sock, message, groupJid, metadata, args);
+  if (found.error === "none") {
+    await say(["رد على رسالة العضو أو اعمل منشن أو اكتب رقمه:", ltr(`${PREFIX}${mute ? "mu" : "unmu"} @عضو`)]);
+    return;
+  }
+  // unmu also works for a number that already left the group
+  const gone = !mute && found.error === "missing" ? numberFromArgs(args) : null;
+  if (found.error && !gone) {
+    await say(["العضو ده مش في الجروب."]);
+    return;
+  }
+
+  const target = found.participant;
+  const ids = target ? participantIds(target) : [normalizeJid(gone)];
+  const shown = target?.id || ids[0];
+  const tag = "@" + userPart(shown);
+
+  if (target && (isBotParticipant(sock, target) || isOwnerParticipant(target) || (target.admin && !isOwnerSender(message, metadata)))) {
+    await say(["مقدرش أنفّذ ده على البوت أو المالك، والمشرف مينفعش يتحكم فيه غير المالك."]);
+    return;
+  }
+  if (mute && !isBotAdmin(sock, metadata)) {
+    await say(["لازم أكون مشرف عشان أمسح رسايل المكتوم."]);
+    return;
+  }
+
+  if (mute === isMutedIds(groupJid, ids)) {
+    await say([mute ? `${tag} مكتوم أصلاً.` : `${tag} مش مكتوم.`], [shown]);
+    return;
+  }
+
+  const current = groupSettings[groupJid]?.mutes || [];
+  const next = mute ? [...current, ids] : current.filter(entry => !entry.some(id => ids.includes(id)));
+  await updateSettings(groupJid, { mutes: next });
+  await say([mute ? `${tag} اتكتم. أي رسالة منه هتتمسح.` : `${tag} اتفك عنه الكتم.`], [shown]);
 }
 
 /* ───────────────────────── Commands ───────────────────────── */
@@ -1668,6 +1781,13 @@ async function handleCommand(sock, message, body, groupJid) {
     if (command === "s") await handleWarnCommand(sock, message, args, groupJid);
     else if (command === "us") await handleUnwarnCommand(sock, message, args, groupJid);
     else await handleWarningsView(sock, message, args, groupJid, command === "انذاراتي");
+    return;
+  }
+
+  // Mute (owner and admins)
+  if (command === "mu" || command === "unmu") {
+    if (!inGroup) return groupOnly();
+    await handleMuteCommand(sock, message, args, groupJid, command === "mu");
     return;
   }
 
@@ -1969,6 +2089,9 @@ async function startBot() {
         const inPrivate = groupJid.endsWith("@s.whatsapp.net") || groupJid.endsWith("@lid");
         if ((!inGroup && !inPrivate) || !message.message) continue;
 
+        // Muted members: delete the message and ignore it completely.
+        if (inGroup && (await enforceMute(sock, message, groupJid))) continue;
+
         if (process.env.DEBUG_MSG === "1") {
           console.log("MSG types:", Object.keys(unwrapMessage(message.message)).join(", "));
         }
@@ -2031,5 +2154,5 @@ export const __test = {
   box, menuText, handleCommand, handleQuizAnswer, handleReplay, handleGuess, startQuiz,
   recordMessage, summarizeStats, strikes, groupSettings, kingdoms, quizGames, lastGameKind,
   SINGLE_WORDS, SPLIT_WORDS, ANIME_TITLES, COUNTRIES, COUNTRY_KEYS, normCountry, normalizeWord,
-  wordAnswerMatches, isGroupStatusMention, isCountableMessage, ltr, PREFIXES
+  wordAnswerMatches, isGroupStatusMention, isCountableMessage, ltr, PREFIXES, enforceMute
 };
