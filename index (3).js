@@ -97,12 +97,11 @@ async function setBotState(scope, off) {
   await writeJson(SETTINGS_FILE, groupSettings);
 }
 
-/* ───────────────────── Message look (Christmas design) ─────────────────────
-   Every message follows one layout:
-     🎄 ▍ *Title* ▍ 🎄
-     ⭐💙🤍☃️🤍💙⭐
+/* ───────────────────── Message look (Winter design) ─────────────────────
+   Every message follows one quiet layout:
+     ❄ ▍ *Title*
+     ┈┈┈┈┈┈ ✦ ┈┈┈┈┈┈
      plain lines
-     ❄️ ━━━━━━━━ ❄️
    RLM forces each line to start from the right, and LRE..PDF keeps a
    command such as ".متجر" looking exactly like it is typed.
 ──────────────────────────────────────────────────────────────── */
@@ -111,20 +110,14 @@ const RLM = "\u200F";
 const LRE = "\u202A";
 const PDF = "\u202C";
 const MARK = "▍"; // also used to recognise the bot's own messages
-const RULE = "⭐💙🤍☃️🤍💙⭐";
-const FOOT = "❄️ ━━━━━━━━ ❄️";
+const RULE = "┈┈┈┈┈┈ ✦ ┈┈┈┈┈┈";
 
 const ltr = text => LRE + text + PDF;
 
 function box(sock, title, lines = []) {
   const body = [...lines];
   while (body.length && body[0] === "") body.shift();
-  return [
-    RLM + "🎄 " + MARK + " *" + title + "*",
-    RLM + RULE,
-    ...body.map(l => (l ? RLM + l : "")),
-    RLM + FOOT
-  ].join("\n");
+  return [RLM + "❄ " + MARK + " *" + title + "*", RLM + RULE, ...body.map(l => (l ? RLM + l : ""))].join("\n");
 }
 
 /** Plain text that still starts from the right. */
@@ -373,25 +366,15 @@ const groupOnlyText = sock => plain("الأمر ده بيشتغل جوه الج�
 
 function menuText(sock) {
   const P = PREFIX;
-  const row = (cmd, desc) => RLM + "┃ 🔹 " + ltr(P + cmd) + RLM + "  ⟵  " + desc;
-  const table = (icon, title, rows) => [
-    "",
-    RLM + "┏━━━ " + icon + " *" + title + "* " + icon + " ━━━┓",
-    ...rows,
-    RLM + "┗━━━ 💙🤍💙🤍💙 ━━━┛"
-  ];
+  const row = (cmd, desc) => RLM + "│ " + ltr(P + cmd) + RLM + "  ·  " + desc;
+  const section = (english, arabic, rows) => ["", RLM + "╭┈ ✦ *" + english + "* · " + arabic, ...rows, RLM + "╰┈┈┈┈┈┈┈┈┈┈"];
 
   return [
-    RLM + "⠀⠀⠀⠀⭐",
-    RLM + "⠀⠀⠀🎄🎄",
-    RLM + "⠀⠀🎄🎄🎄",
-    RLM + "☃️🎁🎄🎄🎁☃️",
-    "",
-    RLM + MARK + " *" + botName(sock) + "* 🎅",
-    RLM + "🤍 *Merry Christmas* 💙",
-    RLM + "البريفكس: " + ltr(". أو !"),
-    ...table("🏰", "الممالك", [
-      row("مملكة", "مملكتك أو مملكة حد"),
+    RLM + "☃︎ " + MARK + " *" + botName(sock) + "* · _Winter Menu_",
+    RLM + RULE,
+    RLM + "_Prefix_ · البريفكس: " + ltr(". أو !"),
+    ...section("Kingdoms", "الممالك", [
+      row("مملكة", "مملكتك أو مملكة عضو"),
       row("متجر", "جنود وأسلحة ودفاعات"),
       row("وحش", "حارب واكسب فلوس"),
       row("هجوم @عضو", "غير على مملكة"),
@@ -400,41 +383,42 @@ function menuText(sock) {
       row("رهان 100 احمر", "احمر ولا ازرق"),
       row("ترتيب", "أقوى الممالك")
     ]),
-    ...table("⭐", "الألعاب", [
+    ...section("Games", "الألعاب", [
       row("guess", "خمّن من 1 لـ 50"),
       row("كتابة", "أسرع كتابة"),
       row("تفكيك", "فكّك الكلمة"),
       row("اعلام", "خمّن العلم"),
-      RLM + "┃ 🔹 " + ltr("..") + RLM + "  ⟵  أعِد آخر لعبة"
+      RLM + "│ " + ltr("..") + RLM + "  ·  أعِد آخر لعبة"
     ]),
-    ...table("🔔", "الموسيقى", [row("play اسم الأغنية", "تحميل أغنية"), row("p اسم الأغنية", "اختصار")]),
-    ...table("❄️", "الإحصائيات والإنذارات", [
+    ...section("Music", "الموسيقى", [row("play اسم الأغنية والفنان", "تشغيل"), row("p", "اختصار")]),
+    ...section("Stats & Warnings", "الإحصائيات والإنذارات", [
       row("msg24", "رسايل آخر 24 ساعة"),
       row("انذاراتي", "إنذاراتك"),
       row("انذارات @عضو", "إنذارات عضو"),
-      row("s", "إنذار (للمشرفين)"),
-      row("us", "شيل إنذار (للمشرفين)"),
-      RLM + "┃ ⚠️ " + STRIKE_LIMIT + " إنذارات = طرد تلقائي"
+      row("s", "إنذار لعضو"),
+      row("us", "شيل إنذار"),
+      RLM + "│ _" + STRIKE_LIMIT + " إنذارات = طرد تلقائي_"
     ]),
-    ...table("☃️", "الكتم (للمالك والمشرفين)", [
-      row("mu @عضو", "كتم (منشن أو رقم أو رد)"),
+    ...section("Chat Control", "للمالك والمشرفين", [
+      row("ch", "فتح الشات"),
+      row("chl", "قفل الشات"),
+      row("mu @عضو", "كتم عضو"),
       row("unmu @عضو", "فك الكتم")
     ]),
-    ...table("🎁", "الإدارة (للمالك)", [
+    ...section("Owner", "الإدارة", [
       row("k", "طرد عضو"),
       row("a", "رفع مشرف"),
       row("an", "خفض مشرف"),
-      row("d", "مسح رسالة (بالرد)"),
+      row("d", "مسح رسالة بالرد"),
       row("add coin 500", "زوّد فلوس"),
       row("منع_جهات", "حماية الجروب"),
       row("منع_جهات قفل", "إيقاف الحماية"),
-      row("بوت قفل / فتح", "إيقاف وتشغيل البوت"),
+      row("بوت قفل / فتح", "تشغيل وإيقاف البوت"),
       row("games on / off", "تشغيل وإيقاف الألعاب")
     ]),
     "",
-    RLM + "📜 للقائمة: " + ltr(P + "m"),
-    RLM + "✨ صنع بواسطة " + CREATOR,
-    RLM + "🎄⭐💙🤍☃️🤍💙⭐🎄"
+    RLM + "❅ _Menu_ · " + ltr(P + "m"),
+    RLM + "✦ _Made by_ " + CREATOR
   ].join("\n");
 }
 
@@ -961,12 +945,12 @@ function ytDlpBaseArgs() {
 /** YouTube search: ytdl-core first, then yt-dlp's own search. */
 async function searchYouTube(query) {
   try {
-    const hits = await yt.search(query, { limit: 8 });
+    const hits = await yt.search(query, { limit: 10 });
     if (hits?.length) return hits;
   } catch (error) {
     console.error("[play] ytdl-core search failed:", shortError(error));
   }
-  const { stdout } = await runYtDlp([...ytDlpBaseArgs(), "--flat-playlist", "--dump-single-json", `ytsearch8:${query}`], 40000);
+  const { stdout } = await runYtDlp([...ytDlpBaseArgs(), "--flat-playlist", "--dump-single-json", `ytsearch10:${query}`], 40000);
   return (JSON.parse(stdout).entries || []).map(e => ({
     id: e.id,
     title: e.title,
@@ -979,17 +963,115 @@ async function searchYouTube(query) {
   }));
 }
 
-/** Downloads audio with yt-dlp. target = a video URL or a "scsearchN:name" search. Returns { buffer, ext }. */
-async function ytDlpAudio(target, tag, timeoutMs) {
+/* ── Matching: a result is used only if it really is the requested song ── */
+
+const PLAY_MIN_SECONDS = Number(process.env.PLAY_MIN_SECONDS || 60); // shorter = preview / clip
+const YT_BLOCK_MS = 10 * 60 * 1000;
+let ytBlockedUntil = 0; // set when YouTube answers "confirm you're not a bot"
+
+const QUERY_NOISE = new Set(["اغنيه", "اغاني", "song", "official", "audio", "video", "lyrics", "كلمات", "by", "ft", "feat"]);
+
+/* Versions that are skipped unless the user asked for them */
+const VARIANTS = [
+  "remix|ريمكس|رمكس", "cover|كوفر", "live|concert|لايف|حفله", "sped|speed up|nightcore|مسرع", "slowed|reverb|مبطا",
+  "instrumental|karaoke|كاريوكي", "8d|bass boosted", "preview|teaser|trailer|snippet|برومو", "shorts|tiktok|status|حالات",
+  "mashup|megamix|mix|ميكس|ميدلي", "loop|1 hour|hour|ساعه", "reaction|tutorial", "acoustic", "edit"
+].map(words => new RegExp(`(?<![\\p{L}\\p{N}])(?:${words.split("|").map(normalizeWord).join("|")})(?![\\p{L}\\p{N}])`, "u"));
+
+const cleanName = s => normalizeWord(s).replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+
+/** Same word, or one typo apart for long words. */
+function sameWord(a, b) {
+  if (a === b) return true;
+  if (a.length < 5 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  const skipA = a.length >= b.length ? 1 : 0;
+  const skipB = b.length >= a.length ? 1 : 0;
+  return a.slice(i + skipA) === b.slice(i + skipB);
+}
+
+/** Returns a score, or null when the candidate is not the requested song. */
+function matchScore(query, { title = "", artist = "" }) {
+  const wanted = cleanName(query).split(" ").filter(w => w && !QUERY_NOISE.has(w));
+  if (!wanted.length) return null;
+
+  const q = cleanName(query);
+  const name = cleanName(title).replace(/radio edit/g, "");
+  if (VARIANTS.some(v => v.test(name) && !v.test(q))) return null;
+
+  const titleWords = name.split(" ");
+  const artistName = cleanName(artist);
+  const allWords = [...titleWords, ...artistName.split(" ")];
+  const squashedArtist = artistName.replace(/ /g, ""); // "ImagineDragonsVEVO"
+  const has = w => allWords.some(x => sameWord(w, x)) || (w.length >= 4 && squashedArtist.includes(w));
+
+  const found = wanted.filter(has).length;
+  const needed = wanted.length >= 5 ? wanted.length - 1 : wanted.length;
+  if (found < needed || !wanted.some(w => titleWords.some(x => sameWord(w, x)))) return null;
+
+  const extra = titleWords.filter(x => !wanted.some(w => sameWord(w, x))).length;
+  const official = /topic$|vevo$|official|الرسميه/.test(artistName) ? 3 : 0;
+  return (found / wanted.length) * 100 + official - Math.min(extra, 10) * 0.5;
+}
+
+const goodLength = seconds => seconds >= PLAY_MIN_SECONDS && seconds <= PLAY_MAX_MINUTES * 60;
+const closeLength = (a, b) => Math.abs(a - b) <= Math.max(15, b * 0.08);
+
+function rankCandidates(query, list) {
+  return list
+    .map((c, i) => {
+      const score = matchScore(query, c);
+      return score === null || !goodLength(c.seconds) ? null : { ...c, score: score - i * 0.3 };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.score - a.score);
+}
+
+async function youTubeCandidates(query) {
+  const results = await searchYouTube(query);
+  return rankCandidates(query, results.filter(v => !v.isLive && !v.isUpcoming).map(v => ({
+    title: v.title,
+    artist: v.author?.name || "",
+    seconds: Number(v.lengthSeconds) || 0,
+    url: v.url || `https://www.youtube.com/watch?v=${v.id}`,
+    thumbnail: bestThumbnail(v)
+  })));
+}
+
+async function soundCloudCandidates(query) {
+  const { stdout } = await runYtDlp([...ytDlpBaseArgs(), "--flat-playlist", "--dump-single-json", `scsearch15:${query}`], 30000);
+  return rankCandidates(query, (JSON.parse(stdout).entries || []).map(e => ({
+    title: e.title || "",
+    artist: e.uploader || "",
+    seconds: Number(e.duration) || 0,
+    url: e.webpage_url || e.url
+  })));
+}
+
+/** Real length of a downloaded file, or null if ffprobe is not available. */
+function probeSeconds(file) {
+  const bin = FFMPEG_PATH ? FFMPEG_PATH.replace(/ffmpeg(\.exe)?$/i, "ffprobe$1") : "ffprobe";
+  return new Promise(resolve => {
+    execFile(bin, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file], { timeout: 15000 }, (error, stdout) => {
+      const seconds = parseFloat(stdout);
+      resolve(!error && Number.isFinite(seconds) ? seconds : null);
+    });
+  });
+}
+
+/** Downloads one chosen result with yt-dlp and checks its real length. Returns { buffer, ext }. */
+async function ytDlpAudio(candidate, tag, timeoutMs) {
   await fs.mkdir(TMP_DIR, { recursive: true });
   const base = `${tag}-${Date.now()}`;
   const args = [
     ...ytDlpBaseArgs(),
     "--no-playlist",
     "--max-filesize", "45M",
-    "--match-filter", `!is_live & duration<=?${PLAY_MAX_MINUTES * 60}`,
-    "--max-downloads", "1",
-    "-f", "bestaudio[ext=m4a]/bestaudio/best",
+    "--retries", "2",
+    "--extractor-retries", "1",
+    // SoundCloud offers 30-second "preview" formats for paid tracks
+    "-f", "bestaudio[ext=m4a][format_id!*=preview]/bestaudio[format_id!*=preview]/best[format_id!*=preview]",
     "-o", path.join(TMP_DIR, `${base}.%(ext)s`)
   ];
   if (await hasFfmpeg()) {
@@ -998,15 +1080,15 @@ async function ytDlpAudio(target, tag, timeoutMs) {
   }
 
   try {
-    try {
-      await runYtDlp([...args, "--", target], timeoutMs);
-    } catch (error) {
-      if (error.code !== 101) throw error; // 101 = stopped by --max-downloads after success
-    }
+    await runYtDlp([...args, "--", candidate.url], timeoutMs);
     const file = (await fs.readdir(TMP_DIR)).find(f => f.startsWith(base + ".") && !/\.(part|ytdl)$/.test(f));
     if (!file) throw new Error("yt-dlp finished but no file was created");
-    const buffer = await fs.readFile(path.join(TMP_DIR, file));
-    return { buffer, ext: path.extname(file).slice(1).toLowerCase() };
+    const full = path.join(TMP_DIR, file);
+    const real = await probeSeconds(full);
+    if (real !== null && (real < PLAY_MIN_SECONDS || !closeLength(real, candidate.seconds))) {
+      throw new Error(`wrong length (${Math.round(real)}s, expected ${Math.round(candidate.seconds)}s)`);
+    }
+    return { buffer: await fs.readFile(full), ext: path.extname(file).slice(1).toLowerCase() };
   } finally {
     // clean up, also after a failed run
     try {
@@ -1016,32 +1098,43 @@ async function ytDlpAudio(target, tag, timeoutMs) {
 }
 
 const shortError = error => String(error?.stderr || error?.message || error).trim().split("\n").slice(-3).join(" | ").slice(0, 400);
+const isBotCheck = error => /not a bot|HTTP Error 429/i.test(String(error?.stderr || error?.message || error));
 
-async function fetchAudio(video, query) {
-  const attempts = [];
-  if (video) {
-    const url = video.url || `https://www.youtube.com/watch?v=${video.id}`;
-    attempts.push(["yt-dlp (YouTube)", () => ytDlpAudio(url, "yt", 120000)]);
+/** YouTube first; SoundCloud only with a real match of name and length. */
+async function fetchAudio(query, youTube, soundCloudSearch) {
+  if (Date.now() >= ytBlockedUntil) {
+    for (const candidate of youTube.slice(0, 2)) {
+      try {
+        return { ...(await ytDlpAudio(candidate, "yt", 90000)), candidate, source: "YouTube" };
+      } catch (error) {
+        console.error("[play] YouTube failed:", shortError(error));
+        if (isBotCheck(error)) {
+          ytBlockedUntil = Date.now() + YT_BLOCK_MS;
+          console.error("[play] YouTube bot check: add cookies.txt / a PO token provider. Using SoundCloud for 10 minutes.");
+          break;
+        }
+      }
+    }
   }
-  attempts.push(["yt-dlp (SoundCloud)", () => ytDlpAudio(`scsearch5:${query}`, "sc", 90000)]);
 
-  for (const [name, run] of attempts) {
+  const reference = youTube[0]?.seconds;
+  const soundCloud = (await soundCloudSearch).filter(c => !reference || closeLength(c.seconds, reference));
+  for (const candidate of soundCloud.slice(0, 3)) {
     try {
-      const out = await run();
-      if (out?.buffer?.length) return { ...out, source: name };
+      return { ...(await ytDlpAudio(candidate, "sc", 60000)), candidate, source: "SoundCloud" };
     } catch (error) {
-      console.error(`[play] ${name} failed:`, shortError(error));
+      console.error("[play] SoundCloud failed:", shortError(error));
     }
   }
   return null;
 }
 
 async function handlePlay(sock, message, args, groupJid) {
-  const say = lines => reply(sock, groupJid, message, box(sock, "الموسيقى", lines));
+  const say = lines => reply(sock, groupJid, message, box(sock, "Music · الموسيقى", lines));
   const query = args.join(" ").trim();
 
   if (!query) {
-    return say([`اكتب اسم الأغنية بعد الأمر:`, ltr(`${PREFIX}play Believer Imagine Dragons`)]);
+    return say([`اكتب اسم الأغنية والفنان بعد الأمر:`, ltr(`${PREFIX}play Believer Imagine Dragons`)]);
   }
 
   const { jid } = senderTag(sock, message);
@@ -1054,34 +1147,33 @@ async function handlePlay(sock, message, args, groupJid) {
   try {
     await say([`بدوّر على: ${query}`]);
 
-    let video = null;
-    try {
-      const results = await searchYouTube(query);
-      const maxSeconds = PLAY_MAX_MINUTES * 60;
-      video = results.find(v => !v.isLive && !v.isUpcoming && v.lengthSeconds && v.lengthSeconds <= maxSeconds) || null;
-    } catch (error) {
-      console.error("[play] YouTube search failed:", shortError(error));
-    }
+    // both searches run together, so switching to SoundCloud costs no extra wait
+    const failed = name => error => {
+      console.error(`[play] ${name} search failed:`, shortError(error));
+      return [];
+    };
+    const soundCloudSearch = soundCloudCandidates(query).catch(failed("SoundCloud"));
+    const youTube = await youTubeCandidates(query).catch(failed("YouTube"));
 
-    if (video) {
-      const caption = box(sock, "أغنية", [
-        `العنوان: ${video.title}`,
-        `المدة: ${formatDuration(video.lengthSeconds)}`,
-        video.author?.name ? `القناة: ${video.author.name}` : "",
-        video.url || ""
-      ].filter(Boolean));
-      try {
-        await sock.sendMessage(groupJid, { image: { url: bestThumbnail(video) }, caption }, { quoted: message });
-      } catch (error) {
-        console.error("[play] Thumbnail failed:", shortError(error));
-        await reply(sock, groupJid, message, caption);
-      }
-    }
-
-    const audio = await fetchAudio(video, query);
+    const audio = await fetchAudio(query, youTube, soundCloudSearch);
     if (!audio) {
-      await say(["معرفتش أجيب الأغنية دي دلوقتي.", "جرّب اسم تاني أو حاول بعد شوية."]);
+      await say(["ملقتش نسخة كاملة ومطابقة أقدر أبعتها.", "اكتب اسم الأغنية مع اسم الفنان وجرّب تاني.", youTube[0]?.url || ""].filter(Boolean));
       return;
+    }
+
+    const found = audio.candidate;
+    const caption = box(sock, "Now Playing · أغنية", [
+      `العنوان: ${found.title}`,
+      found.artist ? `الفنان / القناة: ${found.artist}` : "",
+      `المدة: ${formatDuration(found.seconds)}`,
+      `المصدر: ${audio.source}`
+    ].filter(Boolean));
+    try {
+      if (found.thumbnail) await sock.sendMessage(groupJid, { image: { url: found.thumbnail }, caption }, { quoted: message });
+      else await reply(sock, groupJid, message, caption);
+    } catch (error) {
+      console.error("[play] Cover failed:", shortError(error));
+      await reply(sock, groupJid, message, caption);
     }
 
     const mimetype = AUDIO_TYPES[audio.ext];
@@ -1668,7 +1760,7 @@ async function enforceMute(sock, message, groupJid) {
 }
 
 async function handleMuteCommand(sock, message, args, groupJid, mute) {
-  const title = mute ? "كتم 🔇" : "فك الكتم 🔔";
+  const title = mute ? "كتم" : "فك الكتم";
   const say = (lines, mentions) => reply(sock, groupJid, message, box(sock, title, ["", ...lines]), mentions);
 
   const metadata = await requireAdmin(sock, message, groupJid, title);
@@ -1709,6 +1801,28 @@ async function handleMuteCommand(sock, message, args, groupJid, mute) {
   const next = mute ? [...current, ids] : current.filter(entry => !entry.some(id => ids.includes(id)));
   await updateSettings(groupJid, { mutes: next });
   await say([mute ? `${tag} اتكتم. أي رسالة منه هتتمسح.` : `${tag} اتفك عنه الكتم.`], [shown]);
+}
+
+/* ───────────────────────── Chat control (ch / chl) ───────────────────────── */
+
+async function handleChatLock(sock, message, groupJid, lock) {
+  const title = "Chat Control · الشات";
+  const say = text => reply(sock, groupJid, message, box(sock, title, ["", text]));
+
+  const metadata = await requireAdmin(sock, message, groupJid, title);
+  if (!metadata) return;
+  if (!isBotAdmin(sock, metadata)) return say("لازم أكون مشرف عشان أغيّر إعدادات الشات.");
+  if (Boolean(metadata.announce) === lock) return say(lock ? "الشات مقفول أصلاً." : "الشات مفتوح أصلاً.");
+
+  try {
+    // "announcement" = only admins can send messages
+    await sock.groupSettingUpdate(groupJid, lock ? "announcement" : "not_announcement");
+    metaCache.delete(groupJid);
+    await say(lock ? "الشات اتقفل. المشرفين بس يقدروا يبعتوا رسايل." : "الشات اتفتح. كل الأعضاء يقدروا يتكلموا.");
+  } catch (error) {
+    console.error("Chat setting change failed:", error?.message || error);
+    await say("واتساب رفض الطلب، جرّب تاني.");
+  }
 }
 
 /* ───────────────────────── Commands ───────────────────────── */
@@ -1781,6 +1895,13 @@ async function handleCommand(sock, message, body, groupJid) {
     if (command === "s") await handleWarnCommand(sock, message, args, groupJid);
     else if (command === "us") await handleUnwarnCommand(sock, message, args, groupJid);
     else await handleWarningsView(sock, message, args, groupJid, command === "انذاراتي");
+    return;
+  }
+
+  // Open / close the group chat (owner and admins)
+  if (command === "ch" || command === "chl") {
+    if (!inGroup) return groupOnly();
+    await handleChatLock(sock, message, groupJid, command === "chl");
     return;
   }
 
@@ -2154,5 +2275,6 @@ export const __test = {
   box, menuText, handleCommand, handleQuizAnswer, handleReplay, handleGuess, startQuiz,
   recordMessage, summarizeStats, strikes, groupSettings, kingdoms, quizGames, lastGameKind,
   SINGLE_WORDS, SPLIT_WORDS, ANIME_TITLES, COUNTRIES, COUNTRY_KEYS, normCountry, normalizeWord,
-  wordAnswerMatches, isGroupStatusMention, isCountableMessage, ltr, PREFIXES, enforceMute
+  wordAnswerMatches, isGroupStatusMention, isCountableMessage, ltr, PREFIXES, enforceMute,
+  matchScore, rankCandidates, fetchAudio
 };
