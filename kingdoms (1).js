@@ -1,0 +1,436 @@
+/* ─────────────────────────────────────────────────────────────
+   Kingdoms — game logic only (no WhatsApp code in here).
+   Every function receives the kingdom object and mutates it;
+   index.js is responsible for saving to disk and sending messages.
+───────────────────────────────────────────────────────────────── */
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+export const config = { prefix: "!" };
+
+export const MAX_LEVEL = 10;
+const INCOME_CAP_HOURS = 10;
+const MONSTER_COOLDOWN = 5 * MINUTE;
+const ATTACK_COOLDOWN = 20 * MINUTE;
+const NEWBIE_SHIELD = 60 * MINUTE;
+const HIT_SHIELD = 30 * MINUTE;
+const MIN_TARGET_GOLD = 100;
+
+/* ───────────────────────── Shop catalogue ─────────────────────────
+   growth = price multiplier per unit already owned, so spamming one item
+   gets expensive and players naturally mix their purchases.
+──────────────────────────────────────────────────────────────── */
+
+export const ITEMS = [
+  // Army
+  { id: 1, cat: "soldier", emoji: "🗡️", name: "جندي", cost: 40, growth: 1.03, level: 1, atk: 3, def: 1, hp: 8 },
+  { id: 2, cat: "soldier", emoji: "🏹", name: "رامي", cost: 90, growth: 1.03, level: 2, atk: 7, def: 1, hp: 6 },
+  { id: 3, cat: "soldier", emoji: "🛡️", name: "فارس", cost: 220, growth: 1.03, level: 4, atk: 9, def: 6, hp: 22 },
+  // Weapons
+  { id: 4, cat: "weapon", emoji: "🪵", name: "سيف خشبي", cost: 140, growth: 1.18, level: 1, atk: 8 },
+  { id: 5, cat: "weapon", emoji: "⚔️", name: "سيف حديد", cost: 450, growth: 1.18, level: 2, atk: 20 },
+  { id: 6, cat: "weapon", emoji: "🪓", name: "فأس حرب", cost: 1200, growth: 1.18, level: 3, atk: 45 },
+  { id: 7, cat: "weapon", emoji: "🎯", name: "نشاب ثقيل", cost: 3000, growth: 1.18, level: 5, atk: 95 },
+  { id: 8, cat: "weapon", emoji: "🔱", name: "قاتل التنين", cost: 8000, growth: 1.18, level: 7, atk: 200 },
+  // Defenses
+  { id: 9, cat: "defense", emoji: "🪵", name: "سور خشبي", cost: 140, growth: 1.18, level: 1, def: 6 },
+  { id: 10, cat: "defense", emoji: "🧱", name: "سور حجري", cost: 450, growth: 1.18, level: 2, def: 16 },
+  { id: 11, cat: "defense", emoji: "🗼", name: "برج مراقبة", cost: 1200, growth: 1.18, level: 3, def: 36 },
+  { id: 12, cat: "defense", emoji: "🌊", name: "خندق مائي", cost: 3000, growth: 1.18, level: 5, def: 80 },
+  { id: 13, cat: "defense", emoji: "🚪", name: "بوابة حديدية", cost: 8000, growth: 1.18, level: 7, def: 170 },
+  // Pets (limited amount each)
+  { id: 14, cat: "pet", emoji: "🐺", name: "ذئب الحرب", cost: 600, growth: 1.35, level: 2, max: 5, atk: 14 },
+  { id: 15, cat: "pet", emoji: "🐻", name: "دب حارس", cost: 600, growth: 1.35, level: 2, max: 5, def: 16, hp: 30 },
+  { id: 16, cat: "pet", emoji: "🪿", name: "أوزة ذهبية", cost: 900, growth: 1.35, level: 3, max: 5, income: 35 },
+  { id: 17, cat: "pet", emoji: "🦅", name: "صقر الغنائم", cost: 1500, growth: 1.35, level: 4, max: 5, lootBonus: 0.1 },
+  { id: 18, cat: "pet", emoji: "🐉", name: "فرخ تنين", cost: 9000, growth: 1.35, level: 7, max: 3, atk: 70, def: 40, hp: 80 }
+];
+
+const ITEM_BY_ID = new Map(ITEMS.map(i => [i.id, i]));
+
+const CATEGORIES = [
+  ["soldier", "⚔️ الجيش"],
+  ["weapon", "🗡️ الأسلحة"],
+  ["defense", "🛡️ الدفاعات"],
+  ["pet", "🐾 الحيوانات"]
+];
+
+/* ───────────────────────── Helpers ───────────────────────── */
+
+export const fmt = n => Math.round(n).toLocaleString("en-US");
+
+export function fmtTime(ms) {
+  const s = Math.max(1, Math.ceil(ms / 1000));
+  if (s >= 3600) return `${Math.floor(s / 3600)} س ${Math.floor((s % 3600) / 60)} د`;
+  if (s >= 60) return `${Math.floor(s / 60)} د ${s % 60} ث`;
+  return `${s} ث`;
+}
+
+const result = (title, lines, ok = true) => ({ ok, title, lines: ["", ...lines] });
+const fail = (title, ...lines) => result(title, lines, false);
+
+const price = (item, owned) => Math.round(item.cost * item.growth ** owned);
+
+function statLine(item) {
+  const parts = [];
+  if (item.atk) parts.push(`⚔️+${item.atk}`);
+  if (item.def) parts.push(`🛡️+${item.def}`);
+  if (item.income) parts.push(`💰+${item.income}/س`);
+  if (item.lootBonus) parts.push(`🎁+${Math.round(item.lootBonus * 100)}% غنائم`);
+  if (!parts.length && item.hp) parts.push(`❤️+${item.hp}`);
+  return parts.join(" ");
+}
+
+/** Arabic-friendly normalisation so "سيف خشبى" / "سيف خشبي" both match. */
+const normalizeAr = s =>
+  String(s)
+    .toLowerCase()
+    .replace(/[\u064B-\u0652\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .trim();
+
+/** Finds an item by number or by (part of) its Arabic name. */
+export function findItem(token) {
+  const t = String(token).trim();
+  if (!t) return null;
+  if (/^\d+$/.test(t)) return ITEM_BY_ID.get(Number(t)) || null;
+  const n = normalizeAr(t);
+  const exact = ITEMS.find(i => normalizeAr(i.name) === n);
+  if (exact) return exact;
+  const matches = ITEMS.filter(i => normalizeAr(i.name).includes(n));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/** Old saves were created in English; show them in Arabic. */
+const kName = k =>
+  k.name.replace(/^(.*)'s Kingdom$/, "مملكة $1").replace("Nameless Kingdom", "مملكة بلا اسم");
+
+/* ───────────────────────── Kingdom state ───────────────────────── */
+
+export function createKingdom(rulerName, now = Date.now()) {
+  return {
+    name: rulerName ? `مملكة ${rulerName}` : "مملكة بلا اسم",
+    gold: 300,
+    level: 1,
+    inv: { 1: 5 }, // five starting soldiers
+    stage: 1, // next monster to fight
+    wins: 0,
+    losses: 0,
+    lastTick: now,
+    monsterReadyAt: 0,
+    attackReadyAt: 0,
+    shieldUntil: now + NEWBIE_SHIELD,
+    createdAt: now
+  };
+}
+
+export function getStats(k) {
+  const s = {
+    atk: 0,
+    def: 0,
+    hp: 100 + 50 * k.level,
+    income: 30 + 30 * k.level,
+    lootBonus: 0,
+    soldiers: 0,
+    pets: []
+  };
+  for (const item of ITEMS) {
+    const n = k.inv[item.id] || 0;
+    if (!n) continue;
+    s.atk += n * (item.atk || 0);
+    s.def += n * (item.def || 0);
+    s.hp += n * (item.hp || 0);
+    s.income += n * (item.income || 0);
+    s.lootBonus += n * (item.lootBonus || 0);
+    if (item.cat === "soldier") s.soldiers += n;
+    if (item.cat === "pet") s.pets.push(`${item.emoji}x${n}`);
+  }
+  s.power = Math.round(s.atk + s.def + s.hp / 5);
+  return s;
+}
+
+/** Adds passive income earned since the last action. Returns gold gained. */
+export function collectIncome(k, now = Date.now()) {
+  const hours = Math.min((now - k.lastTick) / HOUR, INCOME_CAP_HOURS);
+  k.lastTick = now;
+  if (hours <= 0) return 0;
+  const gain = Math.floor(getStats(k).income * hours);
+  k.gold += gain;
+  return gain;
+}
+
+/** Kills a percentage of the army (rounded up). Returns how many died. */
+function applyCasualties(k, pct) {
+  let lost = 0;
+  for (const item of ITEMS) {
+    if (item.cat !== "soldier") continue;
+    const n = k.inv[item.id] || 0;
+    if (!n) continue;
+    const dead = Math.min(n, Math.ceil(n * pct));
+    k.inv[item.id] = n - dead;
+    lost += dead;
+  }
+  return lost;
+}
+
+/* ───────────────────────── Combat ───────────────────────── */
+
+function simulate(a, d, rng) {
+  const A = { ...a };
+  const D = { ...d };
+  const hit = (x, y) => Math.max(1, ((x.atk * x.atk) / (x.atk + y.def || 1)) * (0.85 + rng() * 0.3));
+  let rounds = 0;
+  while (rounds < 25 && A.hp > 0 && D.hp > 0) {
+    rounds++;
+    D.hp -= hit(A, D);
+    if (D.hp <= 0) break;
+    A.hp -= hit(D, A);
+  }
+  const aLeft = Math.max(0, A.hp) / a.hp;
+  const dLeft = Math.max(0, D.hp) / d.hp;
+  return { won: D.hp <= 0 ? true : A.hp <= 0 ? false : aLeft >= dLeft };
+}
+
+const MONSTERS = [
+  ["عفريت", "👺"], ["فأر عملاق", "🐀"], ["قاطع طريق", "🥷"], ["خنزير بري", "🐗"], ["أورك شرس", "👹"],
+  ["فارس هيكلي", "💀"], ["ساحرة الظلام", "🧙"], ["غول", "🧌"], ["تنين مجنّح", "🐲"], ["سيّد الشياطين", "😈"]
+];
+const TIER_SUFFIX = ["", " جبّار", " قديم", " أسطوري", " خالد"];
+
+export function monsterFor(stage) {
+  const [base, emoji] = MONSTERS[(stage - 1) % MONSTERS.length];
+  const suffix = TIER_SUFFIX[Math.min(Math.floor((stage - 1) / MONSTERS.length), TIER_SUFFIX.length - 1)];
+  const boss = stage % 5 === 0;
+  return {
+    name: `${base}${suffix}`,
+    emoji,
+    boss,
+    hp: Math.round(70 * 1.27 ** (stage - 1) * (boss ? 1.4 : 1)),
+    atk: Math.round(11 * 1.25 ** (stage - 1) * (boss ? 1.15 : 1)),
+    def: Math.round(2 * 1.22 ** (stage - 1)),
+    reward: Math.round(45 * 1.27 ** (stage - 1) * (boss ? 2 : 1))
+  };
+}
+
+export function fightMonster(k, now = Date.now(), rng = Math.random) {
+  const title = "صيد الوحوش";
+  if (k.monsterReadyAt > now) {
+    return fail(title, `⏳ جيشك بيرتاح. جاهز بعد ${fmtTime(k.monsterReadyAt - now)}`);
+  }
+  const me = getStats(k);
+  if (me.soldiers === 0) {
+    return fail(title, "معندكش جنود! 😢", `جنّد شوية بـ ${config.prefix}متجر 1 5`);
+  }
+
+  const m = monsterFor(k.stage);
+  const battle = simulate({ atk: me.atk, def: me.def, hp: me.hp }, { atk: m.atk, def: m.def, hp: m.hp }, rng);
+  k.monsterReadyAt = now + MONSTER_COOLDOWN;
+
+  const head = [`${m.boss ? "👑 زعيم! " : ""}${m.emoji} مرحلة ${k.stage}: ${m.name}`, `❤️ ${fmt(m.hp)}  ⚔️ ${fmt(m.atk)}  🛡️ ${fmt(m.def)}`, ""];
+
+  if (battle.won) {
+    let reward = m.reward * (1 + me.lootBonus);
+    const lucky = rng() < 0.12;
+    if (lucky) reward *= 2;
+    reward = Math.round(reward);
+    k.gold += reward;
+    k.stage += 1;
+    return result(m.boss ? "معركة الزعيم" : title, [...head, "🏆 فزت!", `💰 +${fmt(reward)} فلوس${lucky ? "  💎 لقيت كنز (x2)!" : ""}`]);
+  }
+
+  const lost = applyCasualties(k, 0.08);
+  const scraps = Math.round(m.reward * 0.15); // loot scavenged from the battlefield
+  k.gold += scraps;
+  return result(m.boss ? "معركة الزعيم" : title, [...head, "💀 خسرت!", `🪦 فقدت ${lost} جندي`, `💰 لقيت ${fmt(scraps)} فلوس على الأرض`, "قوّي جيشك وجرّب تاني"], false);
+}
+
+export function attackKingdom(k, target, now = Date.now(), rng = Math.random) {
+  const title = "الحرب";
+  if (k.attackReadyAt > now) return fail(title, `⏳ جيشك بيرتاح. جاهز بعد ${fmtTime(k.attackReadyAt - now)}`);
+
+  const me = getStats(k);
+  if (me.soldiers === 0) return fail(title, "معندكش جنود تهاجم بيهم!");
+  if (target.shieldUntil > now) return fail(title, `🛡️ المملكة دي محمية لمدة ${fmtTime(target.shieldUntil - now)}`);
+  if (target.gold < MIN_TARGET_GOLD) return fail(title, "المملكة دي معاهاش فلوس تستاهل النهب");
+
+  const foe = getStats(target);
+  const battle = simulate(
+    { atk: me.atk, def: me.def, hp: me.hp },
+    { atk: foe.atk, def: foe.def * 1.15, hp: foe.hp }, // defenders fight at home
+    rng
+  );
+
+  k.attackReadyAt = now + ATTACK_COOLDOWN;
+  k.shieldUntil = 0; // attacking drops your own protection
+
+  if (battle.won) {
+    const loot = Math.floor(target.gold * 0.12);
+    target.gold -= loot;
+    k.gold += loot;
+    k.wins += 1;
+    target.losses += 1;
+    target.shieldUntil = now + HIT_SHIELD;
+    const myLoss = applyCasualties(k, 0.03);
+    const theirLoss = applyCasualties(target, 0.08);
+    return { ok: true, title, lines: ["", "🏆 انتصار!", `💰 نهبت ${fmt(loot)} فلوس`, `🪦 خسائرك: ${myLoss} • خسائرهم: ${theirLoss}`] };
+  }
+
+  const myLoss = applyCasualties(k, 0.12);
+  const theirLoss = applyCasualties(target, 0.03);
+  k.losses += 1;
+  target.wins += 1;
+  return { ok: true, title, lines: ["", "💀 الدفاع صمد وهزمك!", `🪦 خسائرك: ${myLoss} • خسائرهم: ${theirLoss}`] };
+}
+
+/* ───────────────────────── Shop & upgrades ───────────────────────── */
+
+export function shopView(k) {
+  const p = config.prefix;
+  const lines = ["", `🏰 ليفل ${k.level}  •  💰 ${fmt(k.gold)} فلوس`];
+  for (const [cat, label] of CATEGORIES) {
+    const open = ITEMS.filter(i => i.cat === cat && i.level <= k.level);
+    if (!open.length) continue;
+    lines.push("", label);
+    for (const item of open) {
+      const owned = k.inv[item.id] || 0;
+      const cost = item.max && owned >= item.max ? "أقصى حد" : `${fmt(price(item, owned))}💰`;
+      lines.push(`${item.id}) ${item.emoji} ${item.name} ${statLine(item)} — ${cost}${owned ? ` (عندك ${owned})` : ""}`);
+    }
+  }
+  const nextUnlock = ITEMS.filter(i => i.level > k.level).map(i => i.level);
+  if (nextUnlock.length) lines.push("", `🔒 قطع جديدة بتفتح في ليفل ${Math.min(...nextUnlock)} (${p}طور)`);
+  lines.push("", `للشراء: ${p}متجر 4  أو  ${p}متجر جندي 5`);
+  return result("المتجر", lines);
+}
+
+export function buy(k, token, qty = 1) {
+  const title = "المتجر";
+  const item = findItem(token);
+  if (!item) return fail(title, "مش لاقي الصنف ده 🤔", `شوف الأرقام من ${config.prefix}متجر واكتب الرقم`);
+  if (k.level < item.level) return fail(title, `🔒 ${item.name} بيفتح في ليفل ${item.level}`);
+
+  qty = Math.min(50, Math.max(1, Math.floor(qty) || 1));
+  const owned = k.inv[item.id] || 0;
+  if (item.max) {
+    if (owned >= item.max) return fail(title, `وصلت للحد الأقصى من ${item.name} (${item.max})`);
+    qty = Math.min(qty, item.max - owned);
+  }
+
+  let total = 0;
+  for (let i = 0; i < qty; i++) total += price(item, owned + i);
+  if (k.gold < total) return fail(title, `فلوسك مش كفاية لـ ${qty} × ${item.name}`, `السعر: ${fmt(total)}💰  •  معاك: ${fmt(k.gold)}💰`);
+
+  k.gold -= total;
+  k.inv[item.id] = owned + qty;
+  return result(title, [`✅ اشتريت ${qty} × ${item.emoji} ${item.name}`, `💸 دفعت ${fmt(total)}  •  💰 باقي: ${fmt(k.gold)}`]);
+}
+
+export const upgradeCost = level => Math.round(400 * 2.1 ** (level - 1));
+
+export function upgrade(k) {
+  const title = "تطوير القلعة";
+  if (k.level >= MAX_LEVEL) return fail(title, "👑 قلعتك وصلت لأعلى ليفل!");
+
+  const cost = upgradeCost(k.level);
+  if (k.gold < cost) return fail(title, `محتاج ${fmt(cost)}💰 للتطوير`, `معاك: ${fmt(k.gold)}💰`);
+
+  k.gold -= cost;
+  k.level += 1;
+  const unlocked = ITEMS.filter(i => i.level === k.level).map(i => `${i.emoji} ${i.name}`);
+  const lines = [`🏰 قلعتك بقت ليفل ${k.level}!`, `💸 دفعت ${fmt(cost)}  •  📈 الدخل: ${fmt(getStats(k).income)}/ساعة`];
+  if (unlocked.length) lines.push(`🔓 اتفتح: ${unlocked.join("، ")}`);
+  if (k.level < MAX_LEVEL) lines.push(`التطوير الجاي: ${fmt(upgradeCost(k.level))}💰`);
+  return result(title, lines);
+}
+
+/* ───────────────────────── Betting (!رهان) ───────────────────────── */
+
+const MIN_BET = 10;
+const BET_COLORS = {
+  red: { emoji: "🔴", label: "الأحمر", words: ["احمر", "حمر", "red"] },
+  blue: { emoji: "🔵", label: "الأزرق", words: ["ازرق", "زرق", "blue"] }
+};
+
+/** Reads "100 احمر", "احمر 100" or "كله ازرق" into { amount, color }. */
+function parseBet(args, gold) {
+  let amount = null;
+  let color = null;
+  for (const raw of args) {
+    const token = normalizeAr(String(raw).replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+    if (/^\d+$/.test(token)) amount = Number(token);
+    else if (token === "كله" || token === "all") amount = gold;
+    else for (const [key, c] of Object.entries(BET_COLORS)) if (c.words.includes(token)) color = key;
+  }
+  return { amount, color };
+}
+
+/** 50/50 coin-flip between red and blue: win = double your bet, lose = lose it. */
+export function bet(k, args, rng = Math.random) {
+  const title = "الرهان";
+  const p = config.prefix;
+  const { amount, color } = parseBet(args, k.gold);
+
+  if (!amount || !color) {
+    return fail(title, "اكتب المبلغ واللون:", `${p}رهان 100 احمر`, `${p}رهان 100 ازرق`, `${p}رهان كله احمر`);
+  }
+  if (amount < MIN_BET) return fail(title, `أقل رهان ${MIN_BET}💰`);
+  if (amount > k.gold) return fail(title, "فلوسك مش كفاية 😅", `معاك: ${fmt(k.gold)}💰`);
+
+  const outcome = rng() < 0.5 ? "red" : "blue";
+  const picked = BET_COLORS[color];
+  const landed = BET_COLORS[outcome];
+  const head = [`${picked.emoji} رهنت ${fmt(amount)}💰 على ${picked.label}`, `🎰 النتيجة: ${landed.emoji} ${landed.label}`, ""];
+
+  if (outcome === color) {
+    k.gold += amount;
+    return result(title, [...head, `🏆 كسبت! +${fmt(amount)}💰 (x2)`, `💰 رصيدك: ${fmt(k.gold)}`]);
+  }
+  k.gold -= amount;
+  return result(title, [...head, `💀 خسرت ${fmt(amount)}💰`, `💰 رصيدك: ${fmt(k.gold)}`], false);
+}
+
+/* ───────────────────────── Views ───────────────────────── */
+
+export function kingdomView(k, now = Date.now(), { gain = 0, fresh = false, own = true } = {}) {
+  const s = getStats(k);
+  const lines = ["", `🏰 ${kName(k)}  •  ليفل ${k.level}`, "━━━━━━━━━━━━━━━━━━"];
+  lines.push(`💰 الفلوس: ${fmt(k.gold)}`);
+  lines.push(`⚔️ الهجوم: ${fmt(s.atk)}   🛡️ الدفاع: ${fmt(s.def)}`);
+  lines.push(`🗡️ الجنود: ${fmt(s.soldiers)}   🔥 القوة: ${fmt(s.power)}`);
+  if (s.pets.length) lines.push(`🐾 الحيوانات: ${s.pets.join(" ")}`);
+  lines.push(`📈 الدخل: ${fmt(s.income)} في الساعة`);
+  lines.push(`👹 مرحلة الوحش: ${k.stage}`);
+  lines.push(`🏆 الحروب: فوز ${k.wins} / خسارة ${k.losses}`);
+  if (k.shieldUntil > now) lines.push(`🛡️ محمية لمدة ${fmtTime(k.shieldUntil - now)}`);
+
+  if (own) {
+    lines.push("━━━━━━━━━━━━━━━━━━");
+    if (gain > 0) lines.push(`💸 اتجمّع لك +${fmt(gain)} فلوس`);
+    lines.push(k.monsterReadyAt > now ? `👹 الصيد بعد ${fmtTime(k.monsterReadyAt - now)}` : "👹 الصيد: جاهز!");
+    lines.push(k.attackReadyAt > now ? `⚔️ الحرب بعد ${fmtTime(k.attackReadyAt - now)}` : "⚔️ الحرب: جاهزة!");
+  }
+  if (fresh) {
+    const p = config.prefix;
+    lines.push(
+      "", "🎉 تم بناء مملكتك! ابدأ بـ:",
+      `${p}متجر  ⬅️ اشتري جنود وأسلحة`,
+      `${p}وحش  ⬅️ حارب وكسّب فلوس`,
+      `${p}طور  ⬅️ طوّر قلعتك`,
+      `${p}هجوم @عضو  ⬅️ غير على مملكة حد`
+    );
+  }
+  return result("المملكة", lines);
+}
+
+export function leaderboardView(group) {
+  const rows = Object.values(group)
+    .map(k => ({ k, s: getStats(k) }))
+    .sort((a, b) => b.s.power - a.s.power)
+    .slice(0, 10);
+  if (!rows.length) return fail("ترتيب الممالك", `مفيش ممالك لسه. ابدأ بـ ${config.prefix}مملكة`);
+  const medals = ["🥇", "🥈", "🥉"];
+  return result("ترتيب الممالك", rows.map(({ k, s }, i) => `${medals[i] || `${i + 1}.`} ${kName(k)} — ليفل ${k.level} • 🔥 ${fmt(s.power)}`));
+}
