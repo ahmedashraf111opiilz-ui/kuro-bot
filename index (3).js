@@ -8,7 +8,10 @@ import makeWASocket, {
 import pino from "pino";
 import qrcode from "qrcode-terminal";
 import fs from "node:fs/promises";
+import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
 import { Quality, Ytdl } from "@distube/ytdl-core";
 import * as K from "./kingdoms.js";
 
@@ -32,6 +35,7 @@ const DATA_DIR = "./data";
 const STRIKES_FILE = path.join(DATA_DIR, "contact-strikes.json");
 const SETTINGS_FILE = path.join(DATA_DIR, "group-settings.json");
 const KINGDOMS_FILE = path.join(DATA_DIR, "kingdoms.json");
+const MSGSTATS_FILE = path.join(DATA_DIR, "msg-stats.json");
 
 if (!OWNER_NUMBER) {
   console.error("Set OWNER_NUMBER (digits only, with country code) in your environment variables first.");
@@ -60,6 +64,7 @@ async function writeJson(file, value) {
 let strikes = await readJson(STRIKES_FILE, {});
 let groupSettings = await readJson(SETTINGS_FILE, {});
 let kingdoms = await readJson(KINGDOMS_FILE, {});
+let msgStats = await readJson(MSGSTATS_FILE, {});
 K.config.prefix = PREFIX;
 
 async function updateSettings(groupJid, patch) {
@@ -91,6 +96,32 @@ async function setBotState(scope, off) {
   if (scope !== "groups") g.privateOff = off;
   await writeJson(SETTINGS_FILE, groupSettings);
 }
+
+/* ───────────────────── Message look (design) ─────────────────────
+   Every message follows one simple layout:
+     ▍ *Title*
+     ╌╌╌╌╌╌╌╌╌╌╌╌╌
+     plain lines
+   RLM forces each line to start from the right, and LRE..PDF keeps a
+   command such as ".متجر" looking exactly like it is typed.
+──────────────────────────────────────────────────────────────── */
+
+const RLM = "\u200F";
+const LRE = "\u202A";
+const PDF = "\u202C";
+const MARK = "▍";
+const RULE = "╌╌╌╌╌╌╌╌╌╌╌╌╌";
+
+const ltr = text => LRE + text + PDF;
+
+function box(sock, title, lines = []) {
+  const body = [...lines];
+  while (body.length && body[0] === "") body.shift();
+  return [RLM + MARK + " *" + title + "*", RLM + RULE, ...body.map(l => (l ? RLM + l : ""))].join("\n");
+}
+
+/** Plain text that still starts from the right. */
+const plain = text => RLM + text;
 
 /* ───────────────────── JID / identity helpers ─────────────────────
    Newer WhatsApp groups use "LID" addressing (xxxx@lid) instead of phone
@@ -235,6 +266,14 @@ function isGroupStatusMention(message) {
   return Object.keys(m).some(key => /groupstatusmention|groupmentioned|statusmention/i.test(key));
 }
 
+/** Real chat content only (no reactions, protocol or key-sync messages). */
+function isCountableMessage(message) {
+  const m = unwrapMessage(message);
+  return Object.keys(m).some(key =>
+    /^(conversation|extendedTextMessage|imageMessage|videoMessage|audioMessage|stickerMessage|documentMessage|contactMessage|contactsArrayMessage|locationMessage|liveLocationMessage|pollCreationMessage\w*)$/.test(key)
+  );
+}
+
 /** Returns the replied-to message as a delete-ready key plus the author's JID. */
 function getQuoted(sock, message, groupJid) {
   const context = getContextInfo(message.message);
@@ -252,16 +291,12 @@ function getQuoted(sock, message, groupJid) {
 }
 
 function botName(sock) {
-  return sock.user?.name?.trim() || "Group Guard";
+  return sock.user?.name?.trim() || "KURO";
 }
 
 function reply(sock, groupJid, quotedMsg, text, mentions) {
   const content = mentions?.length ? { text, mentions } : { text };
   return sock.sendMessage(groupJid, content, quotedMsg ? { quoted: quotedMsg } : undefined);
-}
-
-function box(sock, title, lines) {
-  return ["╭━━━『 " + botName(sock) + " 』━━━╮", "┃ ✦ " + title, "╰━━━━━━━━━━━━━━━━━━╯", ...lines].join("\n");
 }
 
 /** Remove a member and report whether WhatsApp accepted it. */
@@ -271,9 +306,9 @@ async function removeMember(sock, groupJid, participantId) {
   return status === "200";
 }
 
-/** Promote a member to group admin and report whether WhatsApp accepted it. */
-async function promoteMember(sock, groupJid, participantId) {
-  const result = await sock.groupParticipantsUpdate(groupJid, [participantId], "promote");
+/** Promote or demote a group admin and report whether WhatsApp accepted it. */
+async function changeAdminRole(sock, groupJid, participantId, action) {
+  const result = await sock.groupParticipantsUpdate(groupJid, [participantId], action);
   const status = String(result?.[0]?.status ?? "200");
   return status === "200";
 }
@@ -303,6 +338,14 @@ function numberFromArgs(args) {
   return null;
 }
 
+/** Same, but accepts a number typed with spaces ("+20 101 234 5678"). */
+function numberFromJoinedArgs(args) {
+  let digits = args.map(toAsciiDigits).join("").replace(/\D/g, "");
+  if (digits.length < 7) return null;
+  if (digits.startsWith("0")) digits = DEFAULT_COUNTRY_CODE + digits.slice(1);
+  return `${digits}@s.whatsapp.net`;
+}
+
 /**
  * Finds the member a command is aimed at: @mention first, then the replied-to message,
  * then a typed phone number. Returns { participant, quoted } or { error: "none" | "missing" }.
@@ -317,86 +360,69 @@ function resolveMember(sock, message, groupJid, metadata, args) {
   return { participant, quoted };
 }
 
-/* ───────────────────────── Games config ───────────────────────── */
-
-const GAME_COOLDOWN_MS = 3000;
-const cooldowns = new Map();
-const guessGames = new Map();
-const GUESS_REWARD = 50;
-const WORD_REWARD = 10;
-const WORD_TIME_MS = 60 * 1000;
-const wordGames = new Map();
+const groupOnlyText = sock => plain("الأمر ده بيشتغل جوه الجروبات بس.");
 
 /* ───────────────────────── Menu ───────────────────────── */
 
 function menuText(sock) {
-  const p = PREFIX;
-  const row = (cmd, desc) => "┃ ❖ " + cmd + "  ❯  " + desc;
-  const end = "┗━━━━━━━━━━━━━━━━━━━━━━━┛";
+  const P = PREFIX;
+  const row = (cmd, desc) => RLM + ltr(P + cmd) + RLM + "   " + desc;
+  const head = title => ["", RLM + MARK + " *" + title + "*"];
 
   return [
-    "╭┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈╮",
-    "    🐞  ✦  *" + botName(sock) + "*  ✦  🐈",
-    "       ⚜️  𝑷𝒂𝒓𝒊𝒔  𝑬𝒅𝒊𝒕𝒊𝒐𝒏  ⚜️",
-    "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈╯",
+    RLM + MARK + " *" + botName(sock) + "*",
+    RLM + RULE,
+    RLM + "البريفكس: " + ltr(". أو !"),
+    ...head("الممالك"),
+    row("مملكة", "شوف مملكتك أو مملكة حد (رد أو منشن)"),
+    row("متجر", "اشتري جنود وأسلحة ودفاعات"),
+    row("وحش", "حارب وحوش واكسب فلوس"),
+    row("هجوم @عضو", "غير على مملكة حد"),
+    row("طور", "طوّر قلعتك"),
+    row("تحويل @عضو 100", "حوّل فلوس لصاحبك"),
+    row("رهان 100 احمر", "احمر ولا ازرق، اكسب الضعف أو اخسر"),
+    row("ترتيب", "أقوى الممالك في الجروب"),
+    ...head("الألعاب"),
+    row("guess", "خمّن الرقم من 1 لـ 50"),
+    row("كتابة", "أسرع واحد يكتب كلمة الأنمي"),
+    row("تفكيك", "فكّك الكلمة حرف حرف"),
+    row("اعلام", "خمّن علم الدولة"),
+    RLM + ltr("..") + RLM + "   أعِد آخر لعبة خلصت",
+    ...head("الموسيقى"),
+    row("p اسم الأغنية", "بدوّر وببعتلك الأغنية"),
+    ...head("الإحصائيات والإنذارات"),
+    row("msg24", "رسايل الجروب في آخر 24 ساعة"),
+    row("انذاراتي", "شوف إنذاراتك"),
+    row("انذارات @عضو", "إنذارات عضو (منشن أو رقم أو رد)"),
+    row("s", "إنذار لعضو (للمشرفين)"),
+    row("us", "شيل إنذار من عضو (للمشرفين)"),
+    RLM + STRIKE_LIMIT + " إنذارات وبيتطرد تلقائي",
+    ...head("الإدارة (للمالك)"),
+    row("k", "طرد عضو (رد أو منشن)"),
+    row("a", "رفع مشرف"),
+    row("an", "خفض مشرف"),
+    row("d", "مسح رسالة (رد عليها)"),
+    row("add coin 500", "زوّد فلوس (منشن أو رقم أو رد)"),
+    row("منع_جهات", "حماية: جهات الاتصال ومنشن الجروب في الستوري"),
+    row("منع_جهات قفل", "إيقاف الحماية"),
+    row("بوت قفل / فتح", "تشغيل البوت وإيقافه (الجروبات، الخاص، كله)"),
+    row("games on / off", "تشغيل وإيقاف الألعاب هنا"),
     "",
-    "🗼 _Creator_  ❯  " + CREATOR,
-    "🌸 _Prefix_   ❯  " + p + "   (و ! شغالة برضو)",
-    "",
-    "┏━━━ 👑 *الممالك · KINGDOMS* ━━━┓",
-    row(p + "مملكة", "شوف مملكتك (أو رد/منشن على حد)"),
-    row(p + "متجر", "اشتري جنود وأسلحة ودفاعات"),
-    row(p + "وحش", "حارب الوحوش واكسب فلوس"),
-    row(p + "هجوم @عضو", "غير على مملكة حد"),
-    row(p + "طور", "طوّر قلعتك"),
-    row(p + "تحويل @عضو 100", "حوّل فلوس لمملكة تانية"),
-    row(p + "رهان 100 احمر", "اكسب الضعف أو اخسر"),
-    row(p + "ترتيب", "أقوى الممالك"),
-    end,
-    "",
-    "┏━━━ 🎮 *الألعاب · GAMES* ━━━┓",
-    row(p + "guess", "خمّن الرقم (1-50) • " + GUESS_REWARD + "💰"),
-    row(p + "كتابة", "أول واحد يكتب الكلمة • " + WORD_REWARD + "💰"),
-    row(p + "تفكيك", "اكتب الكلمة حرف حرف • " + WORD_REWARD + "💰"),
-    end,
-    "",
-    "┏━━━ 🎵 *الموسيقى · MUSIC* ━━━┓",
-    row(p + "p <اسم الأغنية>", "بدوّر في يوتيوب وببعتلك الصوت"),
-    end,
-    "",
-    "┏━━━ ⚠️ *الإنذارات · WARNINGS* ━━━┓",
-    row(p + "انذاراتي", "شوف إنذاراتك"),
-    row(p + "انذارات @عضو", "إنذارات عضو (منشن أو رقم أو رد)"),
-    row(p + "s", "إنذار لعضو 🛡️ مشرفين بس (رد أو منشن أو رقم)"),
-    "┃ " + STRIKE_LIMIT + " إنذارات = طرد تلقائي",
-    end,
-    "",
-    "┏━━━ 🛡️ *الإدارة · MODERATION* 🔒 ━━━┓",
-    row(p + "k", "طرد عضو (رد أو منشن)"),
-    row(p + "a / " + p + "add", "رفع مشرف (رد أو منشن أو رقم)"),
-    row(p + "add coin 500", "زوّد فلوس (منشن/رقم/رد، أو لنفسك)"),
-    row(p + "d", "مسح رسالة (رد عليها)"),
-    row(p + "منع_جهات", "حماية: جهات الاتصال + منشن الجروب في الستوري"),
-    row(p + "منع_جهات قفل", "إيقاف الحماية"),
-    end,
-    "",
-    "┏━━━ ⚙️ *التحكم · CONTROL* 🔒 ━━━┓",
-    row(p + "بوت قفل / فتح", "الشات ده بس"),
-    row(p + "بوت قفل الجروبات", "كل الجروبات"),
-    row(p + "بوت قفل الخاص", "كل الشاتات الخاصة"),
-    row(p + "بوت قفل كله", "كل حاجة"),
-    row(p + "games on / off", "تشغيل/إيقاف الألعاب هنا"),
-    end,
-    "",
-    "📜 " + p + "m / " + p + "menu  ❯  القائمة دي",
-    "🔒 = للمالك بس",
-    "",
-    "┈┈┈┈  🐞 Spots on!  ✦  🐈 Claws out!  ┈┈┈┈",
-    "⚜️ " + CREATOR + " ⚜️"
+    RLM + "للقائمة: " + ltr(P + "m"),
+    RLM + "صنع بواسطة " + CREATOR
   ].join("\n");
 }
 
-/* ───────────────────────── Guess game ───────────────────────── */
+/* ───────────────────────── Shared game helpers ───────────────────────── */
+
+const GAME_COOLDOWN_MS = 3000;
+const cooldowns = new Map();
+const GUESS_REWARD = 50;
+const WORD_REWARD = 10;
+const FLAG_REWARD = 15;
+const QUIZ_TIME_MS = 60 * 1000;
+
+let currentSock = null; // updated on every (re)connect, used by game timers
 
 function onCooldown(key, ms = GAME_COOLDOWN_MS) {
   const now = Date.now();
@@ -407,54 +433,6 @@ function onCooldown(key, ms = GAME_COOLDOWN_MS) {
 }
 
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
-
-async function handleGuess(sock, message, args, groupJid) {
-  const { jid, tag } = senderTag(sock, message);
-  if (onCooldown(`${jid}:guess`)) return;
-  const say = (text, mentions) => reply(sock, groupJid, message, text, mentions);
-
-  let game = guessGames.get(groupJid);
-  if (game && game.expires < Date.now()) {
-    guessGames.delete(groupJid);
-    game = null;
-  }
-
-  if (!args[0]) {
-    if (game) {
-      return say(`🔢 A round is already running (${game.attempts} guesses so far).\nGuess with ${PREFIX}guess <1-50>`);
-    }
-    guessGames.set(groupJid, { secret: rand(1, 50), attempts: 0, expires: Date.now() + 10 * 60 * 1000 });
-    return say(`🔢 New round started!\nI'm thinking of a number between 1 and 50.\nGuess with ${PREFIX}guess <number>`);
-  }
-
-  const n = Number(toAsciiDigits(args[0]));
-  if (!Number.isInteger(n) || n < 1 || n > 50) return say("Pick a whole number between 1 and 50.");
-  if (!game) return say(`No round is running. Start one with ${PREFIX}guess`);
-
-  game.attempts += 1;
-  if (n === game.secret) {
-    guessGames.delete(groupJid);
-    const rewarded = await rewardGold(sock, message, groupJid, GUESS_REWARD);
-    return say(
-      `🏆 ${tag} got it! The number was ${n}.\nTotal guesses: ${game.attempts}${rewarded ? `\n💰 +${GUESS_REWARD} gold added to your kingdom.` : ""}`,
-      [jid]
-    );
-  }
-  return say(n < game.secret ? "⬆️ Higher!" : "⬇️ Lower!");
-}
-
-/* ───────────────────────── Word games (كتابة / تفكيك) ─────────────────────────
-   The bot posts a word. First member to answer correctly wins gold.
-   كتابة  -> type the word exactly      تفكيك -> type it letter by letter (ن ا ر و ت)
-──────────────────────────────────────────────────────────────── */
-
-const WORDS = [
-  "ناروتو", "لوفي", "غوكو", "بيكاتشو", "كتاب", "مدرسة", "سيارة", "طيارة", "شجرة", "قمر",
-  "شمس", "نجمة", "بحر", "جبل", "صحراء", "نهر", "مطر", "ثلج", "نار", "ورقة",
-  "قلم", "كرسي", "طاولة", "شباك", "باب", "مفتاح", "ساعة", "تليفون", "كمبيوتر", "لوحة",
-  "موز", "تفاحة", "برتقال", "عنب", "بطيخ", "مانجو", "شوكولاتة", "بيتزا", "برجر", "أسد",
-  "نمر", "فيل", "زرافة", "حصان", "قطة", "كلب", "عصفور", "فراشة", "سمكة", "قلعة"
-];
 
 /** Forgiving comparison: ignores diacritics, hamza forms, ة/ه, ى/ي and extra spaces. */
 const normalizeWord = s =>
@@ -467,70 +445,441 @@ const normalizeWord = s =>
     .trim()
     .toLowerCase();
 
+const lastGameKind = new Map(); // chat -> "guess" | "type" | "split" | "flag"
+const recentPicks = new Map(); // chat -> recently used keys (no immediate repeats)
+
+function pickFresh(chat, list, keyOf = x => x) {
+  const key = `${chat}`;
+  const recent = recentPicks.get(key) || [];
+  let item = list[rand(0, list.length - 1)];
+  for (let i = 0; i < 12 && recent.includes(keyOf(item)); i++) item = list[rand(0, list.length - 1)];
+  recent.push(keyOf(item));
+  while (recent.length > Math.min(60, Math.floor(list.length / 2))) recent.shift();
+  recentPicks.set(key, recent);
+  return item;
+}
+
+/* ───────────────────────── Guess game ───────────────────────── */
+
+const guessGames = new Map();
+
+async function handleGuess(sock, message, args, chat) {
+  const { jid, tag } = senderTag(sock, message);
+  if (onCooldown(`${jid}:guess`)) return;
+  const say = (lines, mentions) => reply(sock, chat, message, box(sock, "خمّن الرقم", lines), mentions);
+
+  let game = guessGames.get(chat);
+  if (game && game.expires < Date.now()) {
+    guessGames.delete(chat);
+    game = null;
+  }
+
+  if (!args[0]) {
+    if (game) {
+      return say([`في جولة شغالة (${game.attempts} محاولة لحد دلوقتي).`, `خمّن بـ ${ltr(PREFIX + "guess 25")}`]);
+    }
+    guessGames.set(chat, { secret: rand(1, 50), attempts: 0, expires: Date.now() + 10 * 60 * 1000 });
+    lastGameKind.set(chat, "guess");
+    return say(["فكرت في رقم من 1 لـ 50.", `خمّن بـ ${ltr(PREFIX + "guess 25")}`, `الجايزة ${GUESS_REWARD} فلوس`]);
+  }
+
+  const n = Number(toAsciiDigits(args[0]));
+  if (!Number.isInteger(n) || n < 1 || n > 50) return say(["اكتب رقم صحيح من 1 لـ 50."]);
+  if (!game) return say([`مفيش جولة شغالة. ابدأ بـ ${ltr(PREFIX + "guess")}`]);
+
+  game.attempts += 1;
+  if (n === game.secret) {
+    guessGames.delete(chat);
+    const rewarded = await rewardGold(sock, message, chat, GUESS_REWARD);
+    return say(
+      [`${tag} جابها صح. الرقم كان ${n}.`, `عدد المحاولات: ${game.attempts}`, rewarded ? `+${GUESS_REWARD} فلوس لمملكتك` : "", `جولة تانية؟ اكتب ..`].filter(Boolean),
+      [jid]
+    );
+  }
+  return say([n < game.secret ? "أعلى من كده." : "أقل من كده."]);
+}
+
+/* ───────────────────────── Quiz games (كتابة / تفكيك / اعلام) ─────────────────────────
+   One running quiz per chat. First correct answer wins gold.
+   After a round ends, sending ..  starts the same kind of round again.
+──────────────────────────────────────────────────────────────── */
+
+const SINGLE_WORDS = [
+  // Naruto
+  "ناروتو", "ساسكي", "ساكورا", "كاكاشي", "إيتاتشي", "ميناتو", "جيرايا", "أوروتشيمارو", "تسونادي", "هيناتا",
+  "غارا", "نيجي", "شيكامارو", "كيبا", "ناجاتو", "كونان", "أوبيتو", "مادارا", "هاشيراما", "توبيراما",
+  "هوكاجي", "شينوبي", "تشاكرا", "شارينغان", "رازينغان", "تشيدوري", "كاموي", "أكاتسكي", "كونوها", "كيوبي",
+  // One Piece
+  "لوفي", "زورو", "سانجي", "نامي", "أوسوب", "تشوبر", "روبين", "فرانكي", "بروك", "جينبي",
+  "إيس", "سابو", "شانكس", "ترافالغار", "وايتبيرد", "بلاكبيرد", "كروكودايل", "دوفلامينغو", "كايدو", "أكاينو",
+  "كيزارو", "فوجيتورا", "غارب", "سموكر", "روجر", "هاكي", "ساني", "ثاوزند",
+  // Dragon Ball
+  "غوكو", "فيجيتا", "غوهان", "غوتين", "تراكس", "بيكولو", "كريلين", "فريزا", "سيل", "بولما",
+  "تيان", "يامتشا", "بروليه", "بيروس", "ويس", "شنرون", "ناميك", "سايان", "كاميهاميها", "بو",
+  // Attack on Titan
+  "إيرين", "ميكاسا", "أرمين", "ليفاي", "إروين", "هانجي", "رينر", "بيرتولت", "زيك", "يميير",
+  "تيتان", "ريس", "كولوسال", "سينا", "ماريا", "ليبيريو",
+  // Death Note
+  "ريوك", "لايت", "ميسا", "ميلو", "نير", "ياغامي", "شينيغامي", "كيرا", "واتاري",
+  // Demon Slayer
+  "تانجيرو", "نيزوكو", "زينيتسو", "إينوسكي", "جيو", "شينوبو", "رينغوكو", "أكازا", "موزان", "دوما",
+  "كوكوشيبو", "تينغن", "ميتسوري", "موشيرو", "ساكونجي", "نيشيرين",
+  // Jujutsu Kaisen
+  "يوجي", "غوجو", "ميغومي", "نوبارا", "سوكونا", "نانامي", "ماكي", "غيتو", "إيتادوري", "مهيتو",
+  "ياغا", "توجي", "كاسومي", "لعنة",
+  // My Hero Academia
+  "ديكو", "كاتسوكي", "تودوروكي", "أوراراكا", "إيدا", "هوكس", "شيغاراكي", "دابي", "توغا", "ميريو",
+  "أومينوشي",
+  // Bleach
+  "إيتشيغو", "روكيا", "أورهايم", "رينجي", "بياكويا", "غريمجو", "أيزن", "كيسوكي", "زانباكتو", "بانكاي",
+  "هولو", "كوينسي", "يورويتشي", "كوبوري",
+  // Hunter x Hunter
+  "غون", "كيلوا", "كورابيكا", "ليوريو", "هيسوكا", "كايتو", "نيتيرو", "إيلومي", "نين", "ميروم",
+  // Fullmetal Alchemist, Fairy Tail, Black Clover, SAO
+  "إدوارد", "ألفونس", "موستانغ", "هومونكولوس", "ناتسو", "لوسي", "غراي", "إيرزا", "هابي", "ويندي",
+  "أستا", "يونو", "نوئيل", "كيريتو", "أسونا", "سينون",
+  // Others
+  "كانيكي", "توكا", "دينجي", "باور", "ماكيما", "أنيا", "لويد", "يور", "سايتاما", "جينوس",
+  "سبايك", "جينتوكي", "ساكوراغي", "كاغياما", "دوريمون", "نوبيتا", "شيزوكا", "جايان", "سونيو", "شينيتشي",
+  "بيكاتشو", "تشاريزارد", "ميوتو", "بوكيمون", "ديجيمون", "توتورو", "تشيهيرو", "هاول", "نوسيكا", "أسوكا",
+  "شينجي", "ريي", "سابر", "كايبا", "يوغي", "ليلوش", "سوزاكو", "كيريا", "سينكو", "أوكاريم",
+  // Terms
+  "أنمي", "مانغا", "أوتاكو", "كوسبلاي", "سينباي", "سينسي", "ساما", "كاواي", "ساموراي", "نينجا",
+  "كاتانا", "شونين", "سينين", "شوجو", "إيسيكاي", "فيلر", "أوبننغ", "جوتسو", "ماكا", "كيمونو",
+  "بينتو", "رامن", "موتشي", "تاكوياكي", "أونيغيري", "ياكوزا", "ميكا", "تشيبي", "ياندير", "تسونديري"
+];
+
+const ANIME_TITLES = [
+  "هجوم العمالقة", "قاتل الشياطين", "ون بيس", "دراغون بول", "ون بنش مان", "ماي هيرو أكاديميا",
+  "جوجوتسو كايسن", "سورد آرت أونلاين", "فيري تيل", "بلاك كلوفر", "دكتور ستون", "سباي فاميلي",
+  "الرجل المنشار", "طوكيو غول", "دفتر الموت", "هانتر هانتر", "كاوبوي بيبوب", "كود جياس",
+  "شتاينز غيت", "فل ميتال ألكيميست", "غراند لاين", "فاكهة الشيطان", "سوبر سايان", "كرات التنين",
+  "نينجا كونوها", "عين الشارينغان", "أول مايت", "مدرسة الجوجوتسو", "فرقة القبعات القش", "سيف النيتشيرين",
+  "الأكاديمية الكبرى", "مملكة الأشباح", "قاتل الأقزام", "فتى الأنمي", "ملك القراصنة", "ظل الحاكم"
+];
+
+const MAX_SPLIT_LETTERS = 8;
+const SPLIT_WORDS = SINGLE_WORDS.filter(w => {
+  const letters = Array.from(normalizeWord(w)).length;
+  return !w.includes(" ") && letters >= 3 && letters <= MAX_SPLIT_LETTERS;
+});
+
+/* Flags: ISO code | Arabic name | English name | other accepted spellings */
+const COUNTRY_TABLE = `
+EG|مصر|egypt
+SA|السعودية|saudi arabia|saudi|السعودية العربية
+AE|الإمارات|uae|united arab emirates|emirates
+KW|الكويت|kuwait
+QA|قطر|qatar
+BH|البحرين|bahrain
+OM|عمان|oman
+IQ|العراق|iraq
+SY|سوريا|syria
+LB|لبنان|lebanon
+JO|الأردن|jordan
+PS|فلسطين|palestine
+YE|اليمن|yemen
+LY|ليبيا|libya
+TN|تونس|tunisia
+DZ|الجزائر|algeria
+MA|المغرب|morocco
+SD|السودان|sudan
+MR|موريتانيا|mauritania
+SO|الصومال|somalia
+DJ|جيبوتي|djibouti
+KM|جزر القمر|comoros
+ET|إثيوبيا|ethiopia
+KE|كينيا|kenya
+TZ|تنزانيا|tanzania
+UG|أوغندا|uganda
+RW|رواندا|rwanda
+NG|نيجيريا|nigeria
+GH|غانا|ghana
+SN|السنغال|senegal
+CI|ساحل العاج|ivory coast|cote d ivoire|كوت ديفوار
+CM|الكاميرون|cameroon
+ZA|جنوب أفريقيا|south africa
+ZW|زيمبابوي|zimbabwe
+ZM|زامبيا|zambia
+AO|أنغولا|angola
+MZ|موزمبيق|mozambique
+MG|مدغشقر|madagascar
+ML|مالي|mali
+NE|النيجر|niger
+TD|تشاد|chad
+CD|الكونغو الديمقراطية|dr congo|democratic republic of the congo
+CG|الكونغو|congo|republic of the congo
+ER|إريتريا|eritrea
+GA|الغابون|gabon
+BW|بوتسوانا|botswana
+NA|ناميبيا|namibia
+MU|موريشيوس|mauritius
+LR|ليبيريا|liberia
+SL|سيراليون|sierra leone
+GN|غينيا|guinea
+BF|بوركينا فاسو|burkina faso
+BJ|بنين|benin
+TG|توغو|togo
+MW|ملاوي|malawi
+GB|بريطانيا|uk|united kingdom|england|انجلترا|المملكة المتحدة|great britain
+FR|فرنسا|france
+DE|ألمانيا|germany
+IT|إيطاليا|italy
+ES|إسبانيا|spain
+PT|البرتغال|portugal
+NL|هولندا|netherlands|holland
+BE|بلجيكا|belgium
+CH|سويسرا|switzerland
+AT|النمسا|austria
+SE|السويد|sweden
+NO|النرويج|norway
+DK|الدنمارك|denmark
+FI|فنلندا|finland
+IS|آيسلندا|iceland|ايسلندا
+IE|أيرلندا|ireland
+PL|بولندا|poland
+CZ|التشيك|czech republic|czechia
+SK|سلوفاكيا|slovakia
+HU|المجر|hungary
+RO|رومانيا|romania
+BG|بلغاريا|bulgaria
+GR|اليونان|greece
+RS|صربيا|serbia
+HR|كرواتيا|croatia
+BA|البوسنة والهرسك|bosnia|bosnia and herzegovina|البوسنة
+SI|سلوفينيا|slovenia
+AL|ألبانيا|albania
+MK|مقدونيا الشمالية|north macedonia|macedonia|مقدونيا
+UA|أوكرانيا|ukraine
+BY|بيلاروسيا|belarus
+RU|روسيا|russia
+LT|ليتوانيا|lithuania
+LV|لاتفيا|latvia
+EE|إستونيا|estonia
+MT|مالطا|malta
+CY|قبرص|cyprus
+LU|لوكسمبورغ|luxembourg
+MC|موناكو|monaco
+MD|مولدوفا|moldova
+ME|الجبل الأسود|montenegro
+TR|تركيا|turkey|turkiye
+IR|إيران|iran
+AF|أفغانستان|afghanistan
+PK|باكستان|pakistan
+IN|الهند|india
+BD|بنغلاديش|bangladesh
+LK|سريلانكا|sri lanka
+NP|نيبال|nepal
+BT|بوتان|bhutan
+MV|المالديف|maldives
+CN|الصين|china
+JP|اليابان|japan
+KR|كوريا الجنوبية|south korea|korea
+KP|كوريا الشمالية|north korea
+MN|منغوليا|mongolia
+TH|تايلاند|thailand
+VN|فيتنام|vietnam
+LA|لاوس|laos
+KH|كمبوديا|cambodia
+MM|ميانمار|myanmar|burma
+MY|ماليزيا|malaysia
+SG|سنغافورة|singapore
+ID|إندونيسيا|indonesia
+PH|الفلبين|philippines
+BN|بروناي|brunei
+TW|تايوان|taiwan
+KZ|كازاخستان|kazakhstan
+UZ|أوزبكستان|uzbekistan
+TM|تركمانستان|turkmenistan
+KG|قيرغيزستان|kyrgyzstan
+TJ|طاجيكستان|tajikistan
+AZ|أذربيجان|azerbaijan
+AM|أرمينيا|armenia
+GE|جورجيا|georgia
+US|أمريكا|usa|united states|الولايات المتحدة|us|america
+CA|كندا|canada
+MX|المكسيك|mexico
+BR|البرازيل|brazil
+AR|الأرجنتين|argentina
+CL|تشيلي|chile
+CO|كولومبيا|colombia
+PE|بيرو|peru
+VE|فنزويلا|venezuela
+EC|الإكوادور|ecuador
+BO|بوليفيا|bolivia
+PY|باراغواي|paraguay
+UY|أوروغواي|uruguay
+CU|كوبا|cuba
+DO|جمهورية الدومينيكان|dominican republic|الدومينيكان
+JM|جامايكا|jamaica
+HT|هايتي|haiti
+PA|بنما|panama
+CR|كوستاريكا|costa rica
+GT|غواتيمالا|guatemala
+HN|هندوراس|honduras
+NI|نيكاراغوا|nicaragua
+SV|السلفادور|el salvador
+BS|البهاما|bahamas
+AU|أستراليا|australia
+NZ|نيوزيلندا|new zealand
+FJ|فيجي|fiji
+PG|بابوا غينيا الجديدة|papua new guinea
+`;
+
+const COUNTRIES = COUNTRY_TABLE.trim()
+  .split("\n")
+  .map(line => {
+    const [code, ar, ...rest] = line.split("|").map(s => s.trim());
+    const flag = String.fromCodePoint(...[...code].map(c => 0x1f1e6 + c.charCodeAt(0) - 65));
+    return { code, ar, names: [ar, ...rest], flag };
+  });
+
+const FLAG_FILLER = new Set(["علم", "دوله", "جمهوريه", "مملكه", "flag", "the", "of", "republic", "kingdom"]);
+
+/** Easy matching for country names: no hamza, no "ال", no ة/ه difference, English ok. */
+function normCountry(s) {
+  return normalizeWord(s)
+    .replace(/[^\p{L}\p{N} ]/gu, " ")
+    .split(/\s+/)
+    .filter(w => w && !FLAG_FILLER.has(w))
+    .map(w => w.replace(/^ال(?=.{2,})/, ""))
+    .join(" ")
+    .trim();
+}
+
+const COUNTRY_KEYS = new Map(COUNTRIES.map(c => [c.code, new Set(c.names.map(normCountry))]));
+
+const quizGames = new Map(); // chat -> running quiz
+const QUIZ_TITLES = { type: "كتابة", split: "تفكيك", flag: "اعلام" };
+
 function wordAnswerMatches(game, text) {
   const answer = normalizeWord(text);
   const target = normalizeWord(game.word);
   if (!answer) return false;
-  if (game.mode === "type") return answer === target;
+  if (game.kind === "type") return answer === target;
   // "split": one letter per token, e.g. "ن ا ر و ت"
   const tokens = answer.split(" ");
   return tokens.length === Array.from(target).length && tokens.join("") === target;
 }
 
-async function handleWordGame(sock, message, mode, groupJid) {
-  const { jid } = senderTag(sock, message);
-  if (onCooldown(`${jid}:word`)) return;
-  const say = (lines, mentions) =>
-    reply(sock, groupJid, message, box(sock, mode === "split" ? "لعبة التفكيك" : "لعبة الكتابة", ["", ...lines]), mentions);
-
-  let game = wordGames.get(groupJid);
-  if (game && game.expires < Date.now()) {
-    wordGames.delete(groupJid);
-    game = null;
-  }
-  if (game) {
-    await say(["في جولة شغالة دلوقتي ⏳", "اكتب الكلمة قبل ما الوقت يخلص."]);
-    return;
-  }
-
-  const word = WORDS[rand(0, WORDS.length - 1)];
-  wordGames.set(groupJid, { mode, word, expires: Date.now() + WORD_TIME_MS });
-  if (mode === "split") {
-    await say([`🧩 فكّك الكلمة دي: 『 ${word} 』`, "اكتبها حرف حرف بمسافات بينهم.", `أول واحد يكسب 💰 ${WORD_REWARD} • عندك دقيقة ⏱️`]);
-  } else {
-    await say([`✍️ اكتب الكلمة دي: 『 ${word} 』`, `أول واحد يكتبها صح يكسب 💰 ${WORD_REWARD} • عندك دقيقة ⏱️`]);
-  }
+function quizAnswerMatches(game, text) {
+  if (game.kind === "flag") return COUNTRY_KEYS.get(game.code).has(normCountry(text));
+  return wordAnswerMatches(game, text);
 }
 
-async function handleWordAnswer(sock, message, text, groupJid) {
-  const game = wordGames.get(groupJid);
-  if (!game) return;
-  if (game.expires < Date.now()) {
-    wordGames.delete(groupJid);
+function endQuiz(chat, game) {
+  if (quizGames.get(chat) === game) quizGames.delete(chat);
+  clearTimeout(game.timer);
+}
+
+async function startQuiz(sock, message, kind, chat) {
+  const { jid } = senderTag(sock, message);
+  if (onCooldown(`${jid}:quiz`)) return;
+  const title = QUIZ_TITLES[kind];
+  const say = lines => reply(sock, chat, message, box(sock, title, lines));
+
+  let running = quizGames.get(chat);
+  if (running && running.expires < Date.now()) {
+    endQuiz(chat, running);
+    running = null;
+  }
+  if (running) {
+    await say(["في جولة شغالة دلوقتي.", "جاوب قبل ما الوقت يخلص."]);
     return;
   }
-  const settings = groupSettings[groupJid];
-  if (isChatDisabled(groupJid) || settings?.games === false) return;
-  if (!wordAnswerMatches(game, text)) return;
 
-  wordGames.delete(groupJid); // first correct answer wins; remove before any await
+  const game = { kind, expires: Date.now() + QUIZ_TIME_MS };
+  if (kind === "flag") {
+    const country = pickFresh(`${chat}:flag`, COUNTRIES, c => c.code);
+    game.code = country.code;
+    game.display = country.ar;
+    lastGameKind.set(chat, kind);
+    quizGames.set(chat, game);
+    await say(["دي علم أنهي دولة؟", "", country.flag, "", `الجايزة ${FLAG_REWARD} فلوس  ·  عندك دقيقة`, "اكتب الاسم عادي، من غير همزات."]);
+  } else {
+    const pool = kind === "split" ? SPLIT_WORDS : [...SINGLE_WORDS, ...SINGLE_WORDS, ...ANIME_TITLES];
+    game.word = pickFresh(`${chat}:${kind}`, pool);
+    game.display = game.word;
+    lastGameKind.set(chat, kind);
+    quizGames.set(chat, game);
+    if (kind === "split") {
+      await say(["فكّك الكلمة دي:", "", `*${game.word}*`, "", "اكتبها حرف حرف وبين كل حرف مسافة.", `الجايزة ${WORD_REWARD} فلوس  ·  عندك دقيقة`]);
+    } else {
+      await say(["اكتب الكلمة دي بأسرع ما تقدر:", "", `*${game.word}*`, "", `الجايزة ${WORD_REWARD} فلوس  ·  عندك دقيقة`]);
+    }
+  }
+
+  game.timer = setTimeout(async () => {
+    if (quizGames.get(chat) !== game) return;
+    quizGames.delete(chat);
+    try {
+      await currentSock?.sendMessage(chat, {
+        text: box(currentSock, title, ["الوقت خلص ومحدش جاوب.", `الإجابة: *${game.display}*`, "", `جولة تانية؟ اكتب ..`])
+      });
+    } catch (error) {
+      console.error("Quiz timeout message failed:", error?.message || error);
+    }
+  }, QUIZ_TIME_MS + 500);
+}
+
+async function handleQuizAnswer(sock, message, text, chat) {
+  const game = quizGames.get(chat);
+  if (!game) return;
+  if (game.expires < Date.now()) return; // the timer announces the end
+  if (isChatDisabled(chat) || groupSettings[chat]?.games === false) return;
+  if (!quizAnswerMatches(game, text)) return;
+
+  endQuiz(chat, game); // first correct answer wins; closed before any await
   const { jid, tag } = senderTag(sock, message);
-  const rewarded = await rewardGold(sock, message, groupJid, WORD_REWARD);
-  const lines = ["", `🏆 ${tag} كسب!`];
-  if (rewarded) lines.push(`💰 +${WORD_REWARD} فلوس اتضافت لمملكتك`);
-  await reply(sock, groupJid, message, box(sock, game.mode === "split" ? "لعبة التفكيك" : "لعبة الكتابة", lines), [jid]);
+  const reward = game.kind === "flag" ? FLAG_REWARD : WORD_REWARD;
+  const rewarded = await rewardGold(sock, message, chat, reward);
+  const lines = [`${tag} كسب الجولة.`];
+  if (game.kind === "flag") lines.push(`الإجابة: *${game.display}*`);
+  if (rewarded) lines.push(`+${reward} فلوس لمملكتك`);
+  lines.push("", "جولة تانية؟ اكتب ..");
+  await reply(sock, chat, message, box(sock, QUIZ_TITLES[game.kind], lines), [jid]);
+}
+
+/** Sending  ..  starts the same kind of round that ended last. */
+async function handleReplay(sock, message, chat) {
+  if (isChatDisabled(chat) || groupSettings[chat]?.games === false) return;
+  const { jid } = senderTag(sock, message);
+  if (onCooldown(`${jid}:replay`)) return;
+  const say = lines => reply(sock, chat, message, box(sock, "جولة جديدة", lines));
+
+  const kind = lastGameKind.get(chat);
+  if (!kind) {
+    await say(["لسه مفيش لعبة اتلعبت هنا.", `جرّب ${ltr(PREFIX + "اعلام")} أو ${ltr(PREFIX + "كتابة")}`]);
+    return;
+  }
+
+  let running = quizGames.get(chat);
+  if (running && running.expires < Date.now()) {
+    endQuiz(chat, running);
+    running = null;
+  }
+  const guessRunning = guessGames.get(chat);
+  if (running || (guessRunning && guessRunning.expires > Date.now())) return; // a round is already live
+
+  if (kind === "guess") await handleGuess(sock, message, [], chat);
+  else await startQuiz(sock, message, kind, chat);
 }
 
 /* ───────────────────────── Music (p) ─────────────────────────
-   Searches YouTube, sends the thumbnail + title + duration, then the audio.
-   Audio is sent as AAC (m4a) because WhatsApp can play it directly without
-   needing ffmpeg on the server.
+   Search on YouTube, send the cover + title, then the audio.
+   The audio is fetched with the first method that works:
+     1) yt-dlp on the YouTube video   (best, if installed on the server)
+     2) ytdl-core on the YouTube video
+     3) yt-dlp on SoundCloud          (works even when YouTube blocks the server)
 ──────────────────────────────────────────────────────────────── */
 
 const yt = new Ytdl();
 const PLAY_MAX_MINUTES = Math.max(1, Number(process.env.PLAY_MAX_MINUTES || 10));
 const PLAY_COOLDOWN_MS = 15000;
 const PLAY_OWNER_ONLY = process.env.PLAY_OWNER_ONLY === "1";
+const YTDLP = process.env.YTDLP_PATH || "yt-dlp";
+const COOKIES_FILE = path.resolve("./cookies.txt"); // optional: browser cookies exported as cookies.txt
+const TMP_DIR = path.join(os.tmpdir(), "kuro-play");
 let playBusy = false;
 
 function formatDuration(totalSeconds = 0) {
@@ -546,67 +895,161 @@ function bestThumbnail(video) {
   return sorted[0]?.url || `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`;
 }
 
-async function downloadAudio(videoId) {
+function runYtDlp(args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    execFile(YTDLP, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) {
+        error.stderr = String(stderr || "");
+        reject(error);
+      } else {
+        resolve({ stdout: String(stdout), stderr: String(stderr) });
+      }
+    });
+  });
+}
+
+const AUDIO_TYPES = {
+  m4a: "audio/mp4",
+  mp4: "audio/mp4",
+  aac: "audio/mp4",
+  mp3: "audio/mpeg",
+  ogg: "audio/ogg; codecs=opus",
+  opus: "audio/ogg; codecs=opus"
+};
+
+/** Downloads audio with yt-dlp. target = a video URL or a "scsearch1:name" search. Returns { buffer, ext }. */
+async function ytDlpAudio(target, tag, timeoutMs) {
+  await fs.mkdir(TMP_DIR, { recursive: true });
+  const base = `${tag}-${Date.now()}`;
+  const baseArgs = [
+    "--no-playlist",
+    "--no-warnings",
+    "--max-filesize", "45M",
+    "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+    "-o", path.join(TMP_DIR, `${base}.%(ext)s`)
+  ];
+  if (existsSync(COOKIES_FILE)) baseArgs.push("--cookies", COOKIES_FILE);
+
+  try {
+    try {
+      await runYtDlp(["--js-runtimes", "node", ...baseArgs, target], timeoutMs);
+    } catch (error) {
+      // very old yt-dlp builds do not know --js-runtimes
+      if (!/no such option|unrecognized arguments/i.test(error.stderr || "")) throw error;
+      await runYtDlp([...baseArgs, target], timeoutMs);
+    }
+    const file = (await fs.readdir(TMP_DIR)).find(f => f.startsWith(base + "."));
+    if (!file) throw new Error("yt-dlp finished but no file was created");
+    const full = path.join(TMP_DIR, file);
+    const buffer = await fs.readFile(full);
+    await fs.unlink(full).catch(() => {});
+    return { buffer, ext: path.extname(file).slice(1).toLowerCase() };
+  } finally {
+    // clean leftovers of a failed run
+    try {
+      for (const f of await fs.readdir(TMP_DIR)) if (f.startsWith(base + ".")) await fs.unlink(path.join(TMP_DIR, f));
+    } catch {}
+  }
+}
+
+async function ytdlCoreAudio(videoId, timeoutMs) {
   const stream = yt.download(videoId, {
     quality: Quality.HighestAudio,
     filter: { hasAudio: true, hasVideo: false, audioCodec: "mp4a" }
   });
-  const timer = setTimeout(() => stream.destroy(new Error("Download timed out")), 150000);
+  const timer = setTimeout(() => stream.destroy(new Error("Download timed out")), timeoutMs);
   try {
     const chunks = [];
     for await (const chunk of stream) chunks.push(chunk);
-    return Buffer.concat(chunks);
+    return { buffer: Buffer.concat(chunks), ext: "m4a" };
   } finally {
     clearTimeout(timer);
   }
 }
 
+const shortError = error => String(error?.stderr || error?.message || error).trim().split("\n").slice(-3).join(" | ").slice(0, 400);
+
+async function fetchAudio(video, query) {
+  const attempts = [];
+  if (video) {
+    attempts.push(["yt-dlp (YouTube)", () => ytDlpAudio(video.url || `https://www.youtube.com/watch?v=${video.id}`, "yt", 70000)]);
+    attempts.push(["ytdl-core (YouTube)", () => ytdlCoreAudio(video.id, 45000)]);
+  }
+  attempts.push(["yt-dlp (SoundCloud)", () => ytDlpAudio(`scsearch1:${query}`, "sc", 70000)]);
+
+  for (const [name, run] of attempts) {
+    try {
+      const out = await run();
+      if (out?.buffer?.length) return { ...out, source: name };
+    } catch (error) {
+      console.error(`[play] ${name} failed:`, shortError(error));
+    }
+  }
+  return null;
+}
+
 async function handlePlay(sock, message, args, groupJid) {
-  const say = text => reply(sock, groupJid, message, text);
+  const say = lines => reply(sock, groupJid, message, box(sock, "الموسيقى", lines));
   const query = args.join(" ").trim();
 
   if (!query) {
-    return say(`🎵 Usage: ${PREFIX}p <song name>\nExample: ${PREFIX}p Believer Imagine Dragons`);
+    return say([`اكتب اسم الأغنية بعد الأمر:`, ltr(`${PREFIX}p Believer Imagine Dragons`)]);
   }
 
   const { jid } = senderTag(sock, message);
   if (!message.key.fromMe && onCooldown(`${jid}:play`, PLAY_COOLDOWN_MS)) {
-    return say("⏳ Please wait a few seconds before requesting another song.");
+    return say(["استنى كام ثانية قبل الأغنية اللي بعدها."]);
   }
-  if (playBusy) return say("⏳ I'm still working on another song. Try again in a moment.");
+  if (playBusy) return say(["لسه بجهّز أغنية تانية، جرّب كمان شوية."]);
 
   playBusy = true;
   try {
-    await say(`🔎 Searching for "${query}"...`);
+    await say([`بدوّر على: ${query}`]);
 
-    const results = await yt.search(query, { limit: 8 });
-    const maxSeconds = PLAY_MAX_MINUTES * 60;
-    const video = results.find(
-      v => !v.isLive && !v.isUpcoming && v.lengthSeconds && v.lengthSeconds <= maxSeconds
-    );
-    if (!video) {
-      return say(`❌ No result found (songs longer than ${PLAY_MAX_MINUTES} minutes are skipped).`);
-    }
-
-    const caption = [
-      `🎵 ${video.title}`,
-      `⏱️ Duration: ${formatDuration(video.lengthSeconds)}`,
-      video.author?.name ? `📺 Channel: ${video.author.name}` : "",
-      `🔗 ${video.url}`
-    ].filter(Boolean).join("\n");
-
+    let video = null;
     try {
-      await sock.sendMessage(groupJid, { image: { url: bestThumbnail(video) }, caption }, { quoted: message });
+      const results = await yt.search(query, { limit: 8 });
+      const maxSeconds = PLAY_MAX_MINUTES * 60;
+      video = results.find(v => !v.isLive && !v.isUpcoming && v.lengthSeconds && v.lengthSeconds <= maxSeconds) || null;
     } catch (error) {
-      console.error("Thumbnail failed:", error?.message || error);
-      await say(caption);
+      console.error("[play] YouTube search failed:", shortError(error));
     }
 
-    const audio = await downloadAudio(video.id);
-    await sock.sendMessage(groupJid, { audio, mimetype: "audio/mp4", ptt: false }, { quoted: message });
+    if (video) {
+      const caption = box(sock, "أغنية", [
+        `العنوان: ${video.title}`,
+        `المدة: ${formatDuration(video.lengthSeconds)}`,
+        video.author?.name ? `القناة: ${video.author.name}` : "",
+        video.url || ""
+      ].filter(Boolean));
+      try {
+        await sock.sendMessage(groupJid, { image: { url: bestThumbnail(video) }, caption }, { quoted: message });
+      } catch (error) {
+        console.error("[play] Thumbnail failed:", shortError(error));
+        await reply(sock, groupJid, message, caption);
+      }
+    }
+
+    const audio = await fetchAudio(video, query);
+    if (!audio) {
+      await say(["معرفتش أجيب الأغنية دي دلوقتي.", "جرّب اسم تاني أو حاول بعد شوية."]);
+      return;
+    }
+
+    const mimetype = AUDIO_TYPES[audio.ext];
+    if (mimetype) {
+      await sock.sendMessage(groupJid, { audio: audio.buffer, mimetype, ptt: false }, { quoted: message });
+    } else {
+      await sock.sendMessage(
+        groupJid,
+        { document: audio.buffer, mimetype: "application/octet-stream", fileName: `${query.slice(0, 40)}.${audio.ext || "audio"}` },
+        { quoted: message }
+      );
+    }
+    console.log(`[play] sent via ${audio.source}`);
   } catch (error) {
-    console.error("Play failed:", error?.code || "", error?.message || error);
-    await say("❌ Couldn't fetch that song right now. Try another name or try again later.");
+    console.error("[play] failed:", shortError(error));
+    await say(["حصلت مشكلة وأنا بجهّز الأغنية.", "جرّب تاني بعد شوية."]);
   } finally {
     playBusy = false;
   }
@@ -708,7 +1151,7 @@ async function handleKingdom(sock, message, action, args, groupJid) {
   const now = Date.now();
   const send = (r, mentions) => reply(sock, groupJid, message, box(sock, r.title, r.lines), mentions);
   const note = (title, text) => send({ title, lines: ["", text] });
-  const groupOnly = () => note("الجروبات بس", "الأمر ده بيشتغل جوه الجروبات بس 👥");
+  const groupOnly = () => note("الجروبات بس", "الأمر ده بيشتغل جوه الجروبات بس.");
 
   if (action === "top") {
     if (priv) await groupOnly();
@@ -756,18 +1199,18 @@ async function handleKingdom(sock, message, action, args, groupJid) {
       const target = resolveTarget(sock, message, groupJid, metadata);
       const amount = Number(args.map(toAsciiDigits).find(a => /^\d+$/.test(a)));
       if (!target || !amount) {
-        await note("التحويل", `اعمل منشن أو رد على رسالة العضو واكتب المبلغ:\n${PREFIX}تحويل @عضو 100`);
+        await note("التحويل", `اعمل منشن أو رد على رسالة العضو واكتب المبلغ:\n${ltr(PREFIX + "تحويل @عضو 100")}`);
       } else if (target.id === me.id) {
-        await note("التحويل", "مينفعش تحول لنفسك 😅");
+        await note("التحويل", "مينفعش تحوّل لنفسك.");
       } else if (!group[target.id]) {
         await note("التحويل", "العضو ده لسه ماعملش مملكة.");
       } else if (mine.gold < amount) {
-        await note("التحويل", `فلوسك مش كفاية. معاك: ${K.fmt(mine.gold)}💰`);
+        await note("التحويل", `فلوسك مش كفاية. معاك: ${K.fmt(mine.gold)}`);
       } else {
         mine.gold -= amount;
         group[target.id].gold += amount;
         await send(
-          { title: "التحويل", lines: ["", `💸 @${userPart(me.jid)} حوّل ${K.fmt(amount)}💰 لـ @${userPart(target.jid)}`, `💰 باقي معاك: ${K.fmt(mine.gold)}`] },
+          { title: "التحويل", lines: ["", `@${userPart(me.jid)} حوّل ${K.fmt(amount)} فلوس لـ @${userPart(target.jid)}`, `فاضل معاك: ${K.fmt(mine.gold)}`] },
           [me.jid, target.jid]
         );
       }
@@ -778,9 +1221,9 @@ async function handleKingdom(sock, message, action, args, groupJid) {
     } else {
       const target = resolveTarget(sock, message, groupJid, metadata);
       if (!target) {
-        await note("الحرب", `اعمل منشن أو رد على رسالة اللي عايز تهاجمه:\n${PREFIX}هجوم @عضو`);
+        await note("الحرب", `اعمل منشن أو رد على رسالة اللي عايز تهاجمه:\n${ltr(PREFIX + "هجوم @عضو")}`);
       } else if (target.id === me.id) {
-        await note("الحرب", "مينفعش تهاجم نفسك 😅");
+        await note("الحرب", "مينفعش تهاجم نفسك.");
       } else if (!group[target.id]) {
         await note("الحرب", "العضو ده لسه ماعملش مملكة.");
       } else {
@@ -788,7 +1231,7 @@ async function handleKingdom(sock, message, action, args, groupJid) {
         K.collectIncome(foe, now);
         const r = K.attackKingdom(mine, foe, now);
         if (r.ok) {
-          r.lines.splice(1, 0, `⚔️ @${userPart(me.jid)} هاجم @${userPart(target.jid)}!`);
+          r.lines.splice(1, 0, `@${userPart(me.jid)} هاجم @${userPart(target.jid)}`);
           await send(r, [me.jid, target.jid]);
         } else {
           await send(r);
@@ -805,13 +1248,14 @@ async function handleKingdom(sock, message, action, args, groupJid) {
  * No target = the owner's own kingdom. A minus amount (-500) removes coins.
  */
 async function handleAddCoin(sock, message, rest, groupJid) {
-  const say = (title, lines, mentions) => reply(sock, groupJid, message, box(sock, title, ["", ...lines]), mentions);
+  const say = (lines, mentions) => reply(sock, groupJid, message, box(sock, "زيادة الفلوس", lines), mentions);
   const usage = () =>
-    say("ADD COIN", [
-      `${PREFIX}add coin 500 @member`,
-      `${PREFIX}add coin 500 201012345678`,
-      `${PREFIX}add coin 500   (reply to the member's message)`,
-      "No target = your own kingdom. Use -500 to take coins away."
+    say([
+      ltr(`${PREFIX}add coin 500 @member`),
+      ltr(`${PREFIX}add coin 500 201012345678`),
+      "أو رد على رسالة العضو واكتب المبلغ.",
+      "من غير تحديد عضو الفلوس بتتضاف لمملكتك.",
+      "اكتب -500 لو عايز تخصم."
     ]);
 
   const tokens = rest.map(toAsciiDigits);
@@ -822,7 +1266,7 @@ async function handleAddCoin(sock, message, rest, groupJid) {
 
   const ctx = await playerContext(sock, message, groupJid);
   if (!ctx) {
-    await say("ADD COIN", ["❌ Couldn't read this chat. Try again in a moment."]);
+    await say(["معرفتش أقرا بيانات الشات، جرّب تاني."]);
     return;
   }
 
@@ -838,7 +1282,7 @@ async function handleAddCoin(sock, message, rest, groupJid) {
     if (raw) {
       const p = findParticipant(ctx.metadata, raw);
       if (!p) {
-        await say("ADD COIN", ["That person isn't in this group.", "If you typed a number, try mentioning them instead."]);
+        await say(["العضو ده مش في الجروب.", "لو كتبت رقم جرّب تعمل منشن بدله."]);
         return;
       }
       targetId = userPart(p.id);
@@ -852,13 +1296,99 @@ async function handleAddCoin(sock, message, rest, groupJid) {
   await saveKingdoms();
 
   await say(
-    "ADD COIN",
     [
-      `${amount > 0 ? "✅ Added" : "✅ Removed"} ${K.fmt(Math.abs(amount))}💰 ${amount > 0 ? "to" : "from"} @${userPart(targetJid)}`,
-      `💰 Balance: ${K.fmt(target.gold)}`
+      `${amount > 0 ? "اتضاف" : "اتخصم"} ${K.fmt(Math.abs(amount))} فلوس ${amount > 0 ? "لـ" : "من"} @${userPart(targetJid)}`,
+      `الرصيد دلوقتي: ${K.fmt(target.gold)}`
     ],
     [targetJid]
   );
+}
+
+/* ───────────────────── Messages counter (msg24) ─────────────────────
+   Counts what the bot sees, in 10-minute buckets, kept for 24 hours.
+──────────────────────────────────────────────────────────────── */
+
+const BUCKET_MS = 10 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+let statsDirty = false;
+
+function recordMessage(groupJid, senderJid, ts = Date.now()) {
+  if (!senderJid) return;
+  const group = (msgStats[groupJid] ||= {});
+  const bucket = (group[Math.floor(ts / BUCKET_MS)] ||= { t: 0, u: {} });
+  bucket.t += 1;
+  bucket.u[senderJid] = (bucket.u[senderJid] || 0) + 1;
+  statsDirty = true;
+}
+
+function pruneStats(now = Date.now()) {
+  const min = Math.floor((now - DAY_MS - BUCKET_MS) / BUCKET_MS);
+  for (const [groupJid, group] of Object.entries(msgStats)) {
+    for (const key of Object.keys(group)) if (Number(key) < min) delete group[key];
+    if (!Object.keys(group).length) delete msgStats[groupJid];
+  }
+}
+
+async function flushStats() {
+  if (!statsDirty) return;
+  statsDirty = false;
+  pruneStats();
+  try {
+    const tmp = `${MSGSTATS_FILE}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(msgStats));
+    await fs.rename(tmp, MSGSTATS_FILE);
+  } catch (error) {
+    statsDirty = true;
+    console.error("Could not save message stats:", error?.message || error);
+  }
+}
+
+function summarizeStats(groupJid, now = Date.now()) {
+  const group = msgStats[groupJid] || {};
+  const from = Math.floor((now - DAY_MS) / BUCKET_MS);
+  let total = 0;
+  const users = {};
+  const hours = {};
+  for (const [key, bucket] of Object.entries(group)) {
+    const idx = Number(key);
+    if (idx < from) continue;
+    total += bucket.t;
+    for (const [u, n] of Object.entries(bucket.u)) users[u] = (users[u] || 0) + n;
+    const hourKey = Math.floor((idx * BUCKET_MS) / 3600000);
+    hours[hourKey] = (hours[hourKey] || 0) + bucket.t;
+  }
+  const top = Object.entries(users).sort((a, b) => b[1] - a[1]);
+  const peak = Object.entries(hours).sort((a, b) => b[1] - a[1])[0] || null;
+  return { total, members: top.length, top, peak };
+}
+
+function hourLabel(hourKey) {
+  const date = new Date(hourKey * 3600000);
+  try {
+    return new Intl.DateTimeFormat("ar-EG", { hour: "numeric", hour12: true, timeZone: "Africa/Cairo" }).format(date);
+  } catch {
+    return `${date.getUTCHours()}:00 UTC`;
+  }
+}
+
+async function handleMsg24(sock, message, chat) {
+  const { jid } = senderTag(sock, message);
+  if (onCooldown(`${chat}:msg24`, 20000)) return;
+  const stats = summarizeStats(chat);
+  const lines = [];
+  if (!stats.total) {
+    lines.push("لسه مفيش رسايل اتسجلت. البوت بيعد من وقت ما اتشغّل.");
+    await reply(sock, chat, message, box(sock, "رسايل آخر 24 ساعة", lines));
+    return;
+  }
+  lines.push(`إجمالي الرسايل: ${stats.total}`);
+  lines.push(`عدد المتفاعلين: ${stats.members}`);
+  if (stats.peak) lines.push(`أنشط ساعة: ${hourLabel(Number(stats.peak[0]))}  (${stats.peak[1]} رسالة)`);
+  lines.push("", "*الأكتر تفاعل*");
+  const topFive = stats.top.slice(0, 5);
+  topFive.forEach(([u, n], i) => lines.push(`${i + 1}. @${userPart(u)}  ·  ${n} رسالة`));
+  lines.push("", "البوت بيحسب الرسايل اللي شافها من وقت ما اتشغّل.");
+  await reply(sock, chat, message, box(sock, "رسايل آخر 24 ساعة", lines), topFive.map(([u]) => u));
 }
 
 /* ───────────────────── Warnings (strikes) ─────────────────────
@@ -886,19 +1416,19 @@ async function giveStrike(sock, groupJid, metadata, targetId, { headline, reason
 
   const admins = tagAdmins ? groupAdmins(metadata).map(p => p.id) : [];
   const lines = ["", headline.replace("{user}", "@" + userPart(targetId))];
-  if (reason) lines.push(`Reason: ${reason}`);
-  lines.push(`Strike: ${count}/${STRIKE_LIMIT}`);
+  if (reason) lines.push(`السبب: ${reason}`);
+  lines.push(`الإنذار: ${count} من ${STRIKE_LIMIT}`);
   if (deleteKey) {
     lines.push(
       botAdmin
-        ? deleted ? "🗑️ Message deleted." : "⚠️ I couldn't delete the message."
-        : "⚠️ I'm not a group admin, so I couldn't delete the message."
+        ? deleted ? "الرسالة اتمسحت." : "معرفتش أمسح الرسالة."
+        : "أنا مش مشرف، فمعرفتش أمسح الرسالة."
     );
   }
   if (admins.length) lines.push(admins.map(id => "@" + userPart(id)).join(" "));
 
   await sock.sendMessage(groupJid, {
-    text: box(sock, "SECURITY ALERT", lines),
+    text: box(sock, "إنذار", lines),
     mentions: [targetId, ...admins]
   });
 
@@ -906,7 +1436,7 @@ async function giveStrike(sock, groupJid, metadata, targetId, { headline, reason
 
   if (!botAdmin) {
     await sock.sendMessage(groupJid, {
-      text: box(sock, "SECURITY", ["", "Strike limit reached, but I'm not a group admin so I can't kick."])
+      text: box(sock, "إنذار", ["", `وصل ${STRIKE_LIMIT} إنذارات بس أنا مش مشرف فمقدرش أطرده.`])
     });
     return count;
   }
@@ -918,15 +1448,12 @@ async function giveStrike(sock, groupJid, metadata, targetId, { headline, reason
       await writeJson(STRIKES_FILE, strikes);
     }
     await sock.sendMessage(groupJid, {
-      text: box(sock, "SECURITY", [
-        "",
-        ok ? `🚫 Member removed after ${STRIKE_LIMIT} strikes.` : "❌ WhatsApp refused the removal request."
-      ])
+      text: box(sock, "طرد", ["", ok ? `اتطرد بعد ${STRIKE_LIMIT} إنذارات.` : "واتساب رفض الطرد."])
     });
   } catch (error) {
     console.error("Could not remove member:", error?.message || error);
     await sock.sendMessage(groupJid, {
-      text: box(sock, "SECURITY", ["", "❌ Couldn't remove the member. Check my admin permissions."])
+      text: box(sock, "طرد", ["", "معرفتش أطرد العضو. اتأكد إني مشرف."])
     });
   }
   return count;
@@ -949,38 +1476,44 @@ async function handleProtection(sock, message, groupJid, kind) {
   if (!senderId) return;
 
   await giveStrike(sock, groupJid, metadata, senderId, {
-    headline: kind === "contact" ? "Contact card detected from {user}." : "{user} mentioned this group in a Status.",
+    headline: kind === "contact" ? "اتبعتت جهة اتصال من {user}." : "{user} عمل منشن للجروب في الستوري.",
     deleteKey: message.key,
     tagAdmins: true
   });
 }
 
-/** .s  — an admin warns a member (reply, mention or number). Replying also deletes that message. */
-async function handleWarnCommand(sock, message, args, groupJid) {
-  const say = lines => reply(sock, groupJid, message, box(sock, "WARNING", ["", ...lines]));
-
-  const metadata = await getMetadata(sock, groupJid);
-  if (!metadata) return;
-
+/** Admin or owner check for .s / .us. Replies once if the sender isn't allowed. */
+async function requireAdmin(sock, message, chat, title) {
+  const metadata = await getMetadata(sock, chat);
+  if (!metadata) return null;
   const author = senderParticipant(message, metadata);
   if (!isOwnerSender(message, metadata) && !author?.admin) {
-    await say(["Only group admins can give warnings."]);
-    return;
+    await reply(sock, chat, message, box(sock, title, ["", "الأمر ده للمشرفين بس."]));
+    return null;
   }
+  return metadata;
+}
+
+/** .s  — an admin warns a member (reply, mention or number). Replying also deletes that message. */
+async function handleWarnCommand(sock, message, args, groupJid) {
+  const say = lines => reply(sock, groupJid, message, box(sock, "إنذار", ["", ...lines]));
+
+  const metadata = await requireAdmin(sock, message, groupJid, "إنذار");
+  if (!metadata) return;
 
   const found = resolveMember(sock, message, groupJid, metadata, args);
   if (found.error === "none") {
-    await say([`Reply to the member's message, mention them, or type their number:`, `${PREFIX}s  (reply)`, `${PREFIX}s @member reason`, `${PREFIX}s 201012345678`]);
+    await say(["رد على رسالة العضو أو اعمل منشن أو اكتب رقمه:", ltr(`${PREFIX}s`), ltr(`${PREFIX}s @عضو السبب`), ltr(`${PREFIX}s 201012345678`)]);
     return;
   }
   if (found.error === "missing") {
-    await say(["That person isn't in this group.", "If you typed a number, try mentioning them instead."]);
+    await say(["العضو ده مش في الجروب.", "لو كتبت رقم جرّب تعمل منشن بدله."]);
     return;
   }
 
   const target = found.participant;
   if (isBotParticipant(sock, target) || isOwnerParticipant(target) || target.admin) {
-    await say(["I can't warn the bot, the owner or a group admin."]);
+    await say(["مقدرش أدّي إنذار للبوت أو للمالك أو لمشرف."]);
     return;
   }
 
@@ -994,15 +1527,49 @@ async function handleWarnCommand(sock, message, args, groupJid) {
     .trim();
 
   await giveStrike(sock, groupJid, metadata, target.id, {
-    headline: "{user} received a warning from an admin.",
+    headline: "{user} خد إنذار من مشرف.",
     reason,
     deleteKey
   });
 }
 
+/** .us  — an admin removes one warning (or all with "كله") from a member. */
+async function handleUnwarnCommand(sock, message, args, groupJid) {
+  const say = (lines, mentions) => reply(sock, groupJid, message, box(sock, "شيل إنذار", ["", ...lines]), mentions);
+
+  const metadata = await requireAdmin(sock, message, groupJid, "شيل إنذار");
+  if (!metadata) return;
+
+  const found = resolveMember(sock, message, groupJid, metadata, args);
+  if (found.error === "none") {
+    await say(["رد على رسالة العضو أو اعمل منشن أو اكتب رقمه:", ltr(`${PREFIX}us @عضو`), ltr(`${PREFIX}us @عضو كله`)]);
+    return;
+  }
+  if (found.error === "missing") {
+    await say(["العضو ده مش في الجروب."]);
+    return;
+  }
+
+  const target = found.participant;
+  const key = strikeKeyFor(groupJid, target.id);
+  const current = strikes[key] || 0;
+  if (!current) {
+    await say([`@${userPart(target.id)} معندوش إنذارات.`], [target.id]);
+    return;
+  }
+
+  const all = args.some(a => ["all", "كله", "الكل", "كل"].includes(a.toLowerCase()));
+  const left = all ? 0 : current - 1;
+  if (left > 0) strikes[key] = left;
+  else delete strikes[key];
+  await writeJson(STRIKES_FILE, strikes);
+
+  await say([`اتشال ${all ? "كل الإنذارات" : "إنذار"} من @${userPart(target.id)}.`, `الإنذارات دلوقتي: ${left} من ${STRIKE_LIMIT}`], [target.id]);
+}
+
 /** .انذارات @member  /  .انذاراتي */
 async function handleWarningsView(sock, message, args, groupJid, own) {
-  const say = (lines, mentions) => reply(sock, groupJid, message, box(sock, "WARNINGS", ["", ...lines]), mentions);
+  const say = (lines, mentions) => reply(sock, groupJid, message, box(sock, "الإنذارات", ["", ...lines]), mentions);
 
   const metadata = await getMetadata(sock, groupJid);
   if (!metadata) return;
@@ -1011,39 +1578,41 @@ async function handleWarningsView(sock, message, args, groupJid, own) {
   if (own) {
     target = senderParticipant(message, metadata);
     if (!target) {
-      await say(["Couldn't identify you in this group."]);
+      await say(["معرفتش أحدد مين إنت في الجروب."]);
       return;
     }
   } else {
     const found = resolveMember(sock, message, groupJid, metadata, args);
     if (found.error === "none") {
-      await say([`Mention the member, reply to their message, or type their number:`, `${PREFIX}انذارات @member`, `${PREFIX}انذارات 201012345678`]);
+      await say(["اعمل منشن للعضو أو رد على رسالته أو اكتب رقمه:", ltr(`${PREFIX}انذارات @عضو`), ltr(`${PREFIX}انذارات 201012345678`)]);
       return;
     }
     if (found.error === "missing") {
-      await say(["That person isn't in this group."]);
+      await say(["العضو ده مش في الجروب."]);
       return;
     }
     target = found.participant;
   }
 
   const count = strikes[strikeKeyFor(groupJid, target.id)] || 0;
-  await say([`@${userPart(target.id)}`, `Warnings: ${count}/${STRIKE_LIMIT}`], [target.id]);
+  await say([`@${userPart(target.id)}`, `الإنذارات: ${count} من ${STRIKE_LIMIT}`], [target.id]);
 }
 
 /* ───────────────────────── Commands ───────────────────────── */
 
-const OWNER_COMMANDS = new Set(["k", "a", "add", "addcoin", "d", "منع_جهات", "games", "بوت", "bot"]);
+const OWNER_COMMANDS = new Set(["k", "a", "an", "add", "addcoin", "d", "منع_جهات", "games", "بوت", "bot"]);
 const COIN_WORDS = new Set(["coin", "coins", "عملة", "عملات", "فلوس"]);
 
 /** body = the message text with the prefix already removed. */
 async function handleCommand(sock, message, body, groupJid) {
   const [rawCommand, ...args] = body.trim().split(/\s+/);
-  const command = (rawCommand || "").toLowerCase().replace(/[أإآ]/g, "ا");
+  let command = (rawCommand || "").toLowerCase().replace(/[أإآ]/g, "ا");
   if (!command) return;
+  if (command === "انذار") command = "s";
 
   const say = text => reply(sock, groupJid, message, text);
   const inGroup = isGroupChat(groupJid);
+  const groupOnly = () => say(box(sock, "جروبات بس", ["", "الأمر ده بيشتغل جوه الجروبات بس."]));
 
   // When the bot is switched off in this chat, only the on/off command still works.
   if (isChatDisabled(groupJid) && command !== "بوت" && command !== "bot") return;
@@ -1071,7 +1640,13 @@ async function handleCommand(sock, message, body, groupJid) {
 
   if (command === "كتابة" || command === "كتابه" || command === "تفكيك") {
     if (groupSettings[groupJid]?.games === false) return;
-    await handleWordGame(sock, message, command === "تفكيك" ? "split" : "type", groupJid);
+    await startQuiz(sock, message, command === "تفكيك" ? "split" : "type", groupJid);
+    return;
+  }
+
+  if (command === "اعلام" || command === "flag" || command === "flags") {
+    if (groupSettings[groupJid]?.games === false) return;
+    await startQuiz(sock, message, "flag", groupJid);
     return;
   }
 
@@ -1081,13 +1656,17 @@ async function handleCommand(sock, message, body, groupJid) {
     return;
   }
 
+  if (command === "msg24") {
+    if (!inGroup) return groupOnly();
+    await handleMsg24(sock, message, groupJid);
+    return;
+  }
+
   // Warnings
-  if (command === "s" || command === "انذارات" || command === "انذاراتي") {
-    if (!inGroup) {
-      await say(box(sock, "GROUP ONLY", ["", "This command only works inside groups."]));
-      return;
-    }
+  if (command === "s" || command === "us" || command === "انذارات" || command === "انذاراتي") {
+    if (!inGroup) return groupOnly();
     if (command === "s") await handleWarnCommand(sock, message, args, groupJid);
+    else if (command === "us") await handleUnwarnCommand(sock, message, args, groupJid);
     else await handleWarningsView(sock, message, args, groupJid, command === "انذاراتي");
     return;
   }
@@ -1105,10 +1684,7 @@ async function handleCommand(sock, message, body, groupJid) {
     command === "addcoin" || (command === "add" && COIN_WORDS.has(String(args[0] || "").toLowerCase()));
 
   // In private chats only: games, bot on/off and add coin.
-  if (!inGroup && !["games", "بوت", "bot"].includes(command) && !isCoinCommand) {
-    await say(box(sock, "GROUP ONLY", ["", "This command only works inside groups."]));
-    return;
-  }
+  if (!inGroup && !["games", "بوت", "bot"].includes(command) && !isCoinCommand) return groupOnly();
 
   if (isCoinCommand) {
     await handleAddCoin(sock, message, command === "addcoin" ? args : args.slice(1), groupJid);
@@ -1123,20 +1699,20 @@ async function handleCommand(sock, message, body, groupJid) {
     const on = ["فتح", "افتح", "تشغيل", "شغل", "on"].includes(mode);
     const p = PREFIX;
     const g = groupSettings._global || {};
-    const stateOf = isOff => (isOff ? "🔕 مقفول" : "🔔 شغال");
+    const stateOf = isOff => (isOff ? "مقفول" : "شغال");
 
     if (!off && !on) {
       await say(box(sock, "التحكم في البوت", [
         "",
-        `📍 هنا: ${stateOf(isChatDisabled(groupJid))}`,
-        `👥 كل الجروبات: ${stateOf(g.groupsOff)}`,
-        `💬 كل الشاتات الخاصة: ${stateOf(g.privateOff)}`,
+        `هنا: ${stateOf(isChatDisabled(groupJid))}`,
+        `كل الجروبات: ${stateOf(g.groupsOff)}`,
+        `كل الشاتات الخاصة: ${stateOf(g.privateOff)}`,
         "",
-        `${p}بوت قفل / فتح  ➜ الشات ده بس`,
-        `${p}بوت قفل الجروبات  ➜ كل الجروبات`,
-        `${p}بوت قفل الخاص  ➜ كل الشاتات الخاصة`,
-        `${p}بوت قفل كله  ➜ كل حاجة`,
-        "(وبـ «فتح» بدل «قفل» عشان يرجع)"
+        `${ltr(p + "بوت قفل")}  الشات ده بس`,
+        `${ltr(p + "بوت قفل الجروبات")}  كل الجروبات`,
+        `${ltr(p + "بوت قفل الخاص")}  كل الشاتات الخاصة`,
+        `${ltr(p + "بوت قفل كله")}  كل حاجة`,
+        "وبـ «فتح» بدل «قفل» عشان يرجع."
       ]));
       return;
     }
@@ -1148,26 +1724,25 @@ async function handleCommand(sock, message, body, groupJid) {
     const wantsAll = !wantsGroups && !wantsPrivate && words.some(w => ["كل", "كله", "كلها", "all"].includes(w));
 
     if (words.length && !wantsGroups && !wantsPrivate && !wantsAll) {
-      await say(box(sock, "التحكم في البوت", ["", "مفهمتش المقصود 🤔", `جرّب: ${p}بوت ${off ? "قفل" : "فتح"} الجروبات  أو  الخاص  أو  كله`]));
+      await say(box(sock, "التحكم في البوت", ["", "مفهمتش المقصود.", `جرّب: ${ltr(p + "بوت " + (off ? "قفل" : "فتح") + " الجروبات")} أو الخاص أو كله`]));
       return;
     }
 
     const verb = off ? "اتقفل" : "اشتغل";
-    const icon = off ? "🔕" : "🔔";
-    const undo = `${p}بوت ${off ? "فتح" : "قفل"}`;
+    const undo = ltr(`${p}بوت ${off ? "فتح" : "قفل"}`);
 
     if (wantsAll) {
       await setBotState("all", off);
-      await say(box(sock, "التحكم في البوت", ["", `${icon} البوت ${verb} في كل الجروبات وكل الشاتات الخاصة.`, `للعكس: ${undo} كله`]));
+      await say(box(sock, "التحكم في البوت", ["", `البوت ${verb} في كل الجروبات وكل الشاتات الخاصة.`, `للعكس: ${undo} كله`]));
     } else if (wantsGroups) {
       await setBotState("groups", off);
-      await say(box(sock, "التحكم في البوت", ["", `${icon} البوت ${verb} في كل الجروبات.`, `للعكس: ${undo} الجروبات`, `أو ${undo} جوه جروب معين لوحده.`]));
+      await say(box(sock, "التحكم في البوت", ["", `البوت ${verb} في كل الجروبات.`, `للعكس: ${undo} الجروبات`]));
     } else if (wantsPrivate) {
       await setBotState("private", off);
-      await say(box(sock, "التحكم في البوت", ["", `${icon} البوت ${verb} في كل الشاتات الخاصة.`, `للعكس: ${undo} الخاص`, `أو ${undo} جوه شات معين لوحده.`]));
+      await say(box(sock, "التحكم في البوت", ["", `البوت ${verb} في كل الشاتات الخاصة.`, `للعكس: ${undo} الخاص`]));
     } else {
       await updateSettings(groupJid, { disabled: off });
-      await say(box(sock, "التحكم في البوت", ["", `${icon} البوت ${verb} في ${inGroup ? "الجروب" : "الشات"} ده.`, `للعكس اكتب: ${undo}`]));
+      await say(box(sock, "التحكم في البوت", ["", `البوت ${verb} في ${inGroup ? "الجروب" : "الشات"} ده.`, `للعكس: ${undo}`]));
     }
     return;
   }
@@ -1175,85 +1750,88 @@ async function handleCommand(sock, message, body, groupJid) {
   if (command === "منع_جهات") {
     const turnOff = (args[0] || "") === "قفل";
     await updateSettings(groupJid, { contactProtection: !turnOff });
-    const lines = ["", turnOff ? "Status: ❌ DISABLED" : "Status: ✅ ENABLED"];
+    const lines = ["", turnOff ? "الحالة: متوقفة" : "الحالة: شغالة"];
     if (!turnOff) {
-      lines.push("Protects against: contact cards + group mentions in a Status");
-      lines.push(`Strike limit: ${STRIKE_LIMIT}`);
-      if (!botAdmin) lines.push("⚠️ I'm not a group admin yet, so I can't delete messages or kick.");
+      lines.push("بتحمي من: جهات الاتصال ومنشن الجروب في الستوري.");
+      lines.push(`${STRIKE_LIMIT} إنذارات وبيتطرد.`);
+      if (!botAdmin) lines.push("أنا لسه مش مشرف، فمش هقدر أمسح أو أطرد.");
     }
-    await say(box(sock, "GROUP PROTECTION", lines));
+    await say(box(sock, "حماية الجروب", lines));
     return;
   }
 
   if (command === "games") {
     const mode = (args[0] || "").toLowerCase();
     if (mode !== "on" && mode !== "off") {
-      await say(`Usage: ${PREFIX}games on | off`);
+      await say(box(sock, "الألعاب", ["", `الاستخدام: ${ltr(PREFIX + "games on")} أو ${ltr(PREFIX + "games off")}`]));
       return;
     }
     await updateSettings(groupJid, { games: mode === "on" });
-    await say(box(sock, "MINI-GAMES", ["", mode === "on" ? "Status: ✅ ENABLED" : "Status: ❌ DISABLED"]));
+    await say(box(sock, "الألعاب", ["", mode === "on" ? "الحالة: شغالة" : "الحالة: متوقفة"]));
     return;
   }
 
   const quoted = getQuoted(sock, message, groupJid);
 
-  if (command === "a" || command === "add") {
+  if (command === "a" || command === "an") {
+    const promote = command === "a";
+    const title = promote ? "رفع مشرف" : "خفض مشرف";
     const mentioned = getContextInfo(message.message)?.mentionedJid || [];
-    let targetJid = mentioned[0] || quoted?.participant || null;
+    const targetJid = mentioned[0] || quoted?.participant || numberFromJoinedArgs(args);
 
-    if (!targetJid && args.length) {
-      let digits = args.map(toAsciiDigits).join("").replace(/\D/g, "");
-      if (digits.length >= 7) {
-        if (digits.startsWith("0")) digits = DEFAULT_COUNTRY_CODE + digits.slice(1);
-        targetJid = `${digits}@s.whatsapp.net`;
-      }
-    }
     if (!targetJid) {
-      await say(box(sock, "PROMOTE", ["", "Mention the member, reply to their message, or type their number:", `${PREFIX}a @member`, `${PREFIX}a 201012345678`]));
+      await say(box(sock, title, ["", "اعمل منشن للعضو أو رد على رسالته أو اكتب رقمه:", ltr(`${PREFIX}${command} @عضو`), ltr(`${PREFIX}${command} 201012345678`)]));
       return;
     }
 
     const target = findParticipant(metadata, targetJid);
     if (!target) {
-      await say(box(sock, "PROMOTE", ["", "That person isn't in this group.", "If you typed a number, try mentioning them instead (WhatsApp hides numbers in some groups)."]));
+      await say(box(sock, title, ["", "العضو ده مش في الجروب.", "لو كتبت رقم جرّب تعمل منشن بدله."]));
       return;
     }
-    if (target.admin) {
-      await say(box(sock, "PROMOTE", ["", "They're already a group admin."]));
+    if (promote && target.admin) {
+      await say(box(sock, title, ["", "هو أصلاً مشرف."]));
+      return;
+    }
+    if (!promote && !target.admin) {
+      await say(box(sock, title, ["", "هو مش مشرف أصلاً."]));
+      return;
+    }
+    if (!promote && (isBotParticipant(sock, target) || isOwnerParticipant(target))) {
+      await say(box(sock, title, ["", "مقدرش أخفض الحساب ده."]));
       return;
     }
     if (!botAdmin) {
-      await say(box(sock, "PROMOTE", ["", "I need to be a group admin to promote members."]));
+      await say(box(sock, title, ["", "لازم أكون مشرف عشان أعدّل صلاحيات الأعضاء."]));
       return;
     }
     try {
-      const ok = await promoteMember(sock, groupJid, target.id);
+      const ok = await changeAdminRole(sock, groupJid, target.id, promote ? "promote" : "demote");
       await reply(
         sock,
         groupJid,
         message,
-        box(sock, "PROMOTE", ["", ok ? `✅ @${userPart(target.id)} is now a group admin.` : "❌ WhatsApp refused the request."]),
+        box(sock, title, ["", ok ? `@${userPart(target.id)} ${promote ? "بقى مشرف." : "اتشالت منه الإشراف."}` : "واتساب رفض الطلب."]),
         ok ? [target.id] : undefined
       );
     } catch (error) {
-      console.error("Promote failed:", error?.message || error);
-      await say(box(sock, "PROMOTE", ["", "❌ Couldn't promote the member."]));
+      console.error("Admin role change failed:", error?.message || error);
+      await say(box(sock, title, ["", "معرفتش أنفّذ الطلب."]));
     }
     return;
   }
 
   if (command === "d") {
     if (!quoted) {
-      await say(box(sock, "DELETE", ["", "Reply to the message you want to delete."]));
+      await say(box(sock, "مسح رسالة", ["", "رد على الرسالة اللي عايز تمسحها."]));
       return;
     }
     if (!quoted.key.fromMe && !botAdmin) {
-      await say(box(sock, "DELETE", ["", "I need to be a group admin to delete members' messages."]));
+      await say(box(sock, "مسح رسالة", ["", "لازم أكون مشرف عشان أمسح رسايل الأعضاء."]));
       return;
     }
     const ok = await deleteMessage(sock, groupJid, quoted.key);
-    if (!ok) await say(box(sock, "DELETE", ["", "Couldn't delete that message."]));
+    if (!ok) await say(box(sock, "مسح رسالة", ["", "معرفتش أمسح الرسالة دي."]));
     return;
   }
 
@@ -1261,28 +1839,28 @@ async function handleCommand(sock, message, body, groupJid) {
     const mentioned = getContextInfo(message.message)?.mentionedJid || [];
     const targetJid = mentioned[0] || quoted?.participant;
     if (!targetJid) {
-      await say(box(sock, "KICK", ["", `Mention the member (${PREFIX}k @member) or reply to their message.`]));
+      await say(box(sock, "طرد", ["", `اعمل منشن للعضو (${ltr(PREFIX + "k @عضو")}) أو رد على رسالته.`]));
       return;
     }
     const target = findParticipant(metadata, targetJid);
     if (!target) {
-      await say(box(sock, "KICK", ["", "That member is no longer in the group."]));
+      await say(box(sock, "طرد", ["", "العضو ده مش في الجروب."]));
       return;
     }
     if (isBotParticipant(sock, target) || isOwnerParticipant(target)) {
-      await say(box(sock, "KICK", ["", "I can't remove that account."]));
+      await say(box(sock, "طرد", ["", "مقدرش أطرد الحساب ده."]));
       return;
     }
     if (!botAdmin) {
-      await say(box(sock, "KICK", ["", "I need to be a group admin to remove members."]));
+      await say(box(sock, "طرد", ["", "لازم أكون مشرف عشان أطرد."]));
       return;
     }
     try {
       const ok = await removeMember(sock, groupJid, target.id);
-      await say(box(sock, "KICK", ["", ok ? "✅ Member removed." : "❌ WhatsApp refused the request (the target may be the group creator)."]));
+      await say(box(sock, "طرد", ["", ok ? "اتطرد." : "واتساب رفض الطلب (ممكن يكون صاحب الجروب)."]));
     } catch (error) {
       console.error("Kick failed:", error?.message || error);
-      await say(box(sock, "KICK", ["", "❌ Couldn't remove the member."]));
+      await say(box(sock, "طرد", ["", "معرفتش أطرد العضو."]));
     }
   }
 }
@@ -1326,6 +1904,7 @@ async function startBot() {
     markOnlineOnConnect: false,
     syncFullHistory: false
   });
+  currentSock = sock;
 
   sock.ev.on("creds.update", saveCreds);
 
@@ -1395,11 +1974,24 @@ async function startBot() {
         }
 
         const text = getText(message.message);
+
+        // Count group messages for msg24 (the bot's own replies are skipped).
+        if (inGroup && isCountableMessage(message.message)) {
+          const mine = message.key.fromMe;
+          const isBotOutput = mine && (!text || text.includes(MARK));
+          if (!isBotOutput && (type === "notify" || mine)) {
+            const who = message.key.participant || (mine ? sock.user?.id : "");
+            if (who) recordMessage(groupJid, normalizeJid(who));
+          }
+        }
+
         const usedPrefix = text ? PREFIXES.find(p => text.startsWith(p)) : null;
-        if (usedPrefix) {
+        if (text === "..") {
+          await handleReplay(sock, message, groupJid);
+        } else if (usedPrefix) {
           await handleCommand(sock, message, text.slice(usedPrefix.length), groupJid);
-        } else if (text && wordGames.has(groupJid)) {
-          await handleWordAnswer(sock, message, text, groupJid);
+        } else if (text && quizGames.has(groupJid)) {
+          await handleQuizAnswer(sock, message, text, groupJid);
         }
 
         if (inGroup && isContactMessage(message.message)) {
@@ -1414,7 +2006,30 @@ async function startBot() {
   });
 }
 
-startBot().catch(error => {
-  console.error("Bot failed to start:", error);
-  process.exit(1);
-});
+/* Save pending data when the process is asked to stop (pm2 restart / stop). */
+async function shutdown() {
+  try {
+    await flushStats();
+    await saveKingdoms();
+  } finally {
+    process.exit(0);
+  }
+}
+
+if (process.env.KURO_TEST !== "1") {
+  setInterval(flushStats, 60_000).unref();
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  startBot().catch(error => {
+    console.error("Bot failed to start:", error);
+    process.exit(1);
+  });
+}
+
+// Exposed only so the logic can be tested without a WhatsApp connection.
+export const __test = {
+  box, menuText, handleCommand, handleQuizAnswer, handleReplay, handleGuess, startQuiz,
+  recordMessage, summarizeStats, strikes, groupSettings, kingdoms, quizGames, lastGameKind,
+  SINGLE_WORDS, SPLIT_WORDS, ANIME_TITLES, COUNTRIES, COUNTRY_KEYS, normCountry, normalizeWord,
+  wordAnswerMatches, isGroupStatusMention, isCountableMessage, ltr, PREFIXES
+};
