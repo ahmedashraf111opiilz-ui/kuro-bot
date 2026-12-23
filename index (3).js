@@ -377,14 +377,17 @@ function menuText(sock) {
       row("مملكة", "مملكتك أو مملكة عضو"),
       row("متجر", "جنود وأسلحة ودفاعات"),
       row("وحش", "حارب واكسب فلوس"),
-      row("هجوم @عضو", "غير على مملكة"),
+      row("هجوم @عضو 1", "1 اقتحام · 2 تسلل · 3 حصار"),
+      row("دفاع 1", "1 أسوار · 2 حراسة · 3 كمين"),
       row("طور", "طوّر قلعتك"),
       row("تحويل @عضو 100", "حوّل فلوس"),
       row("رهان 100 احمر", "احمر ولا ازرق"),
       row("ترتيب", "أقوى الممالك")
     ]),
     ...section("Games", "الألعاب", [
-      row("guess", "خمّن من 1 لـ 50"),
+      row("g", "خمّن من 1 لـ 50، وجاوب بـ .25"),
+      row("b", "لعبة القمبلة 💣"),
+      row("جيفت 500 3", "هدية 🎁"),
       row("كتابة", "أسرع كتابة"),
       row("تفكيك", "فكّك الكلمة"),
       row("اعلام", "خمّن العلم"),
@@ -485,11 +488,11 @@ async function handleGuess(sock, message, args, chat) {
 
   if (!args[0]) {
     if (game) {
-      return say([`في جولة شغالة (${game.attempts} محاولة لحد دلوقتي).`, `خمّن بـ ${ltr(PREFIX + "guess 25")}`]);
+      return say([`في جولة شغالة (${game.attempts} محاولة لحد دلوقتي).`, `خمّن بـ ${ltr(PREFIX + "25")}`]);
     }
     guessGames.set(chat, { secret: rand(1, 50), attempts: 0, expires: Date.now() + 10 * 60 * 1000 });
     lastGameKind.set(chat, "guess");
-    return say(["فكرت في رقم من 1 لـ 50.", `خمّن بـ ${ltr(PREFIX + "guess 25")}`, `الجايزة ${GUESS_REWARD} فلوس`]);
+    return say(["فكرت في رقم من 1 لـ 50.", `خمّن بـ ${ltr(PREFIX + "25")}`, `الجايزة ${GUESS_REWARD} فلوس`]);
   }
 
   const n = Number(toAsciiDigits(args[0]));
@@ -506,6 +509,186 @@ async function handleGuess(sock, message, args, chat) {
     );
   }
   return say([n < game.secret ? "أعلى من كده." : "أقل من كده."]);
+}
+
+/* ───────────────────────── 🎁 Gift ───────────────────────── */
+
+const gifts = new Map(); // chat -> running gift
+const GIFT_TTL_MS = 10 * 60_000;
+
+async function refundGift(chat, gift) {
+  clearTimeout(gift.timer);
+  gifts.delete(chat);
+  gift.kingdom.gold += gift.amount;
+  await saveKingdoms();
+}
+
+async function handleGift(sock, message, args, chat) {
+  const [amount, turn = 1] = args.map(a => Number(toAsciiDigits(a)));
+  const say = (lines, mentions) => reply(sock, chat, message, box(sock, "🎁 جيفت", ["", ...lines]), mentions);
+  if (!Number.isInteger(amount) || amount < 10 || !Number.isInteger(turn) || turn < 1 || turn > 10) {
+    return say(["اكتب: " + ltr(PREFIX + "جيفت 500 3"), "المبلغ 10 على الأقل، ورقم الرسالة من 1 لـ 10."]);
+  }
+  const ctx = await playerContext(sock, message, chat);
+  if (!ctx) return;
+  if (gifts.has(chat)) return say(["في جيفت شغال، استنوا لما حد يكسبه."]);
+  const mine = ctx.group[ctx.me.id];
+  if (!mine || mine.gold < amount) return say(["فلوس مملكتك مش كفاية. اكتب " + ltr(PREFIX + "مملكة") + " وشوف رصيدك."]);
+
+  mine.gold -= amount;
+  const gift = { amount, left: turn, from: ctx.me.id, kingdom: mine };
+  gift.timer = setTimeout(async () => {
+    try {
+      await refundGift(chat, gift);
+      await currentSock?.sendMessage(chat, { text: box(currentSock, "🎁 جيفت", ["", "محدش أخد الهدية، الفلوس رجعت لصاحبها."]) });
+    } catch (error) {
+      console.error("Gift refund failed:", error?.message || error);
+    }
+  }, GIFT_TTL_MS);
+  gifts.set(chat, gift);
+  await saveKingdoms();
+  await say(
+    ["🎀✨🎁✨🎀", `@${userPart(ctx.me.jid)} رمى هدية بـ *${amount}* فلوس 💰`, `صاحب الرسالة رقم *${turn}* من دلوقتي يكسبها 👀`],
+    [ctx.me.jid]
+  );
+}
+
+/** Counts normal messages (not the gift sender's) until the winning one. */
+async function countGift(sock, message, chat) {
+  const gift = gifts.get(chat);
+  if (!gift || !isCountableMessage(message.message) || getText(message.message).includes(MARK)) return;
+  const ctx = await playerContext(sock, message, chat);
+  if (!ctx || ctx.me.id === gift.from || gifts.get(chat) !== gift) return;
+  if (--gift.left > 0) return;
+  gifts.delete(chat);
+  clearTimeout(gift.timer);
+  if (await rewardGold(sock, message, chat, gift.amount)) {
+    await reply(sock, chat, message, box(sock, "🎁 جيفت", ["", "🎉🎊🎁🎊🎉", `مبروك @${userPart(ctx.me.jid)} كسبت *${gift.amount}* فلوس 💰`]), [ctx.me.jid]);
+  }
+}
+
+/* ───────────────────────── 💣 Bomb ───────────────────────── */
+
+const bombs = new Map(); // chat -> game
+const BOMB_FUSE_MS = 30_000;
+const BOMB_REWARD = 300;
+const BOMB_WORDS = new Set(["b", "انا", "يلا", "الغاء"]);
+const tagOf = jid => "@" + userPart(jid);
+
+function sendBomb(chat, title, lines, mentions = [], quoted) {
+  return reply(currentSock, chat, quoted, box(currentSock, title, ["", ...lines]), mentions);
+}
+
+async function handleBomb(sock, message, command, chat) {
+  const ctx = await playerContext(sock, message, chat);
+  if (!ctx) return;
+  const me = ctx.me.jid;
+  const say = (lines, mentions) => sendBomb(chat, "💣 القمبلة", lines, mentions, message);
+  let game = bombs.get(chat);
+
+  if (command === "b") {
+    if (game) return say(["في لعبة شغالة."]);
+    game = { host: me, players: [me], started: false };
+    game.timer = setTimeout(() => bombs.delete(chat), 5 * 60_000);
+    bombs.set(chat, game);
+    return say([`${tagOf(me)} فتح اللعبة 🔥`, "للدخول اكتب " + ltr(PREFIX + "انا"), "صاحب اللعبة يبدأ بـ " + ltr(PREFIX + "يلا") + " (3 لاعبين على الأقل)"], [me]);
+  }
+  if (!game) return;
+
+  if (command === "انا") {
+    if (game.started) return;
+    if (!game.players.includes(me)) game.players.push(me);
+    return say([`${tagOf(me)} دخل ✅  ·  العدد: ${game.players.length}`], [me]);
+  }
+  if (me !== game.host && !isOwnerSender(message, ctx.metadata)) return;
+  if (command === "الغاء") {
+    clearTimeout(game.timer);
+    bombs.delete(chat);
+    return say(["اللعبة اتلغت."]);
+  }
+  if (game.started) return;
+  if (game.players.length < 3) return say(["لازم 3 لاعبين على الأقل."]);
+  game.started = true;
+  clearTimeout(game.timer);
+  await newBomb(chat, game);
+}
+
+/** The holder passes the bomb by mentioning another player. The fuse keeps running. */
+async function passBomb(sock, message, chat) {
+  const game = bombs.get(chat);
+  const mentioned = getContextInfo(message.message)?.mentionedJid || [];
+  if (!game?.started || !mentioned.length) return;
+  const ctx = await playerContext(sock, message, chat);
+  if (!ctx || ctx.me.jid !== game.holder || bombs.get(chat) !== game) return;
+  const ids = mentioned.map(m => findParticipant(ctx.metadata, m)?.id || normalizeJid(m));
+  const next = game.players.find(p => p !== game.holder && ids.includes(p));
+  if (!next) return;
+  game.holder = next;
+  const left = Math.max(1, Math.ceil((game.endsAt - Date.now()) / 1000));
+  await sendBomb(chat, "💣 القمبلة", [`القمبلة راحت لـ ${tagOf(next)} 💣`, `فاضل ${left} ثانية!`], [next], message);
+}
+
+async function newBomb(chat, game) {
+  game.holder = game.players[rand(0, game.players.length - 1)];
+  game.endsAt = Date.now() + BOMB_FUSE_MS;
+  game.timer = setTimeout(async () => {
+    try {
+      const out = game.holder;
+      game.players = game.players.filter(p => p !== out);
+      await sendBomb(chat, "💥 بووم", [`انفجرت في ${tagOf(out)} وخرج من اللعبة`], [out]);
+      if (bombs.get(chat) !== game) return;
+      if (game.players.length > 2) return await newBomb(chat, game);
+      bombs.delete(chat);
+      for (const p of game.players) {
+        await rewardGold(currentSock, { key: { remoteJid: chat, participant: p } }, chat, BOMB_REWARD);
+      }
+      await sendBomb(chat, "🏆 الكسبانين", [game.players.map(tagOf).join(" و "), `كل واحد خد ${BOMB_REWARD} فلوس`], game.players);
+    } catch (error) {
+      bombs.delete(chat);
+      console.error("Bomb error:", error?.message || error);
+    }
+  }, BOMB_FUSE_MS);
+  await sendBomb(chat, "💣 القمبلة", [`معاك يا ${tagOf(game.holder)}!`, "اعمل منشن للاعب تاني قبل ما الوقت يخلص (30 ثانية)"], [game.holder]);
+}
+
+/* ───────────────────────── ⚔️ Battle animation ───────────────────────── */
+
+const FRAME_MS = 1200;
+
+function battleFrame(n) {
+  const W = 22;
+  const H = 11;
+  const grid = Array.from({ length: H }, () => Array(W).fill(" "));
+  const scatter = (count, top, bottom) => {
+    while (count) {
+      const y = rand(top, bottom);
+      const x = rand(0, W - 1);
+      if (grid[y][x] === " ") {
+        grid[y][x] = "•";
+        count--;
+      }
+    }
+  };
+  if (n === 3) scatter(40, 3, 7);
+  else {
+    scatter(20, n - 1, n + 1);
+    scatter(20, H - n - 2, H - n);
+  }
+  return "```\n" + grid.map(r => r.join("")).join("\n") + "\n```";
+}
+
+async function animateBattle(sock, chat) {
+  try {
+    const head = box(sock, "⚔️ المعركة");
+    const sent = await sock.sendMessage(chat, { text: head + "\n" + battleFrame(1) });
+    for (const n of [2, 3]) {
+      await new Promise(r => setTimeout(r, FRAME_MS));
+      await sock.sendMessage(chat, { text: head + "\n" + battleFrame(n), edit: sent.key });
+    }
+    await new Promise(r => setTimeout(r, FRAME_MS));
+  } catch (error) {
+    console.error("Animation failed:", error?.message || error);
+  }
 }
 
 /* ───────────────────────── Quiz games (كتابة / تفكيك / اعلام) ─────────────────────────
@@ -1203,6 +1386,7 @@ const KINGDOM_ALIASES = {
   "متجر": "shop",
   "وحش": "monster",
   "هجوم": "attack",
+  "دفاع": "defend",
   "طور": "upgrade",
   "ترتيب": "top",
   "تحويل": "transfer",
@@ -1360,8 +1544,20 @@ async function handleKingdom(sock, message, action, args, groupJid) {
       await groupOnly();
     } else {
       const target = resolveTarget(sock, message, groupJid, metadata);
-      if (!target) {
-        await note("الحرب", `اعمل منشن أو رد على رسالة اللي عايز تهاجمه:\n${ltr(PREFIX + "هجوم @عضو")}`);
+      const choice = args.map(toAsciiDigits).find(a => Object.hasOwn(K.TACTICS, a));
+      if (!target || !choice) {
+        await send({
+          title: "الحرب",
+          lines: [
+            "",
+            "اختار خطتك:",
+            `${ltr(PREFIX + "هجوم @عضو 1")}  اقتحام: غنيمة كبيرة وخسائر كبيرة`,
+            `${ltr(PREFIX + "هجوم @عضو 2")}  تسلل: غنيمة صغيرة وخسائر قليلة`,
+            `${ltr(PREFIX + "هجوم @عضو 3")}  حصار: متوسط`,
+            "",
+            `وجهّز دفاعك بـ ${ltr(PREFIX + "دفاع")}`
+          ]
+        });
       } else if (target.id === me.id) {
         await note("الحرب", "مينفعش تهاجم نفسك.");
       } else if (!group[target.id]) {
@@ -1369,14 +1565,29 @@ async function handleKingdom(sock, message, action, args, groupJid) {
       } else {
         const foe = group[target.id];
         K.collectIncome(foe, now);
-        const r = K.attackKingdom(mine, foe, now);
+        const r = K.attackKingdom(mine, foe, choice, now);
         if (r.ok) {
-          r.lines.splice(1, 0, `@${userPart(me.jid)} هاجم @${userPart(target.jid)}`);
+          r.lines.splice(1, 0, `@${userPart(me.jid)} ضد @${userPart(target.jid)}`);
+          await saveKingdoms(); // النتيجة تتحفظ قبل الأنيميشن
+          await animateBattle(sock, groupJid);
           await send(r, [me.jid, target.jid]);
         } else {
           await send(r);
         }
       }
+    }
+  } else if (action === "defend") {
+    const stance = Number(toAsciiDigits(args[0] || ""));
+    if (!K.STANCES[stance]) {
+      await send({
+        title: "🛡️ الدفاع",
+        lines: ["", `${ltr(PREFIX + "دفاع 1")}  أسوار (تصد الاقتحام)`, `${ltr(PREFIX + "دفاع 2")}  حراسة ليلية (تكشف التسلل)`, `${ltr(PREFIX + "دفاع 3")}  كمين (يكسر الحصار)`]
+      });
+    } else {
+      mine.stance = stance;
+      // نمسح الرسالة عشان المهاجم ميشوفش الخطة (لو البوت مشرف)
+      if (!priv && isBotAdmin(sock, metadata)) await deleteMessage(sock, groupJid, message.key);
+      await reply(sock, groupJid, undefined, box(sock, "🛡️ الدفاع", ["", "خطة الدفاع اتحفظت 🤫"]));
     }
   }
 
@@ -1844,6 +2055,11 @@ async function handleCommand(sock, message, body, groupJid) {
   // When the bot is switched off in this chat, only the on/off command still works.
   if (isChatDisabled(groupJid) && command !== "بوت" && command !== "bot") return;
 
+  // ريأكت على المنيو والمملكة
+  if (["m", "menu", "مملكة", "مملكه"].includes(command)) {
+    await sock.sendMessage(groupJid, { react: { text: Math.random() < 0.5 ? "🍷" : "🥃", key: message.key } });
+  }
+
   // Public commands
   if (command === "m" || command === "menu") {
     await sock.sendMessage(groupJid, { text: menuText(sock) });
@@ -1859,9 +2075,25 @@ async function handleCommand(sock, message, body, groupJid) {
     return;
   }
 
-  if (command === "guess") {
+  // التخمين: .guess أو .g أو .25
+  const bareNumber = /^\d{1,2}$/.test(toAsciiDigits(command)) && guessGames.has(groupJid);
+  if (command === "guess" || command === "g" || bareNumber) {
     if (groupSettings[groupJid]?.games === false) return;
-    await handleGuess(sock, message, args, groupJid);
+    await handleGuess(sock, message, bareNumber ? [command] : args, groupJid);
+    return;
+  }
+
+  if (command === "جيفت" || command === "gift" || command === "هدية" || command === "هديه") {
+    if (!inGroup) return groupOnly();
+    if (groupSettings[groupJid]?.games === false) return;
+    await handleGift(sock, message, args, groupJid);
+    return;
+  }
+
+  if (BOMB_WORDS.has(command)) {
+    if (!inGroup) return groupOnly();
+    if (groupSettings[groupJid]?.games === false) return;
+    await handleBomb(sock, message, command, groupJid);
     return;
   }
 
@@ -2238,6 +2470,11 @@ async function startBot() {
           await handleQuizAnswer(sock, message, text, groupJid);
         }
 
+        if (inGroup && !usedPrefix && text !== ".." && !isChatDisabled(groupJid) && groupSettings[groupJid]?.games !== false) {
+          await passBomb(sock, message, groupJid);
+          await countGift(sock, message, groupJid);
+        }
+
         if (inGroup && isContactMessage(message.message)) {
           await handleProtection(sock, message, groupJid, "contact");
         } else if (inGroup && isGroupStatusMention(message.message)) {
@@ -2254,6 +2491,7 @@ async function startBot() {
 async function shutdown() {
   try {
     await flushStats();
+    for (const [chat, gift] of gifts) await refundGift(chat, gift);
     await saveKingdoms();
   } finally {
     process.exit(0);
