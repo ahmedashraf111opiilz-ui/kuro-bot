@@ -257,7 +257,15 @@ export function fightMonster(k, now = Date.now(), rng = Math.random) {
   );
 }
 
-export function attackKingdom(k, target, now = Date.now(), rng = Math.random) {
+/* كل خطة هجوم ليها دفاع بنفس الرقم بيكسرها */
+export const TACTICS = {
+  1: { name: "اقتحام", loot: 0.18, loss: 0.14 },
+  2: { name: "تسلل", loot: 0.1, loss: 0.05 },
+  3: { name: "حصار", loot: 0.14, loss: 0.09 }
+};
+export const STANCES = { 1: "أسوار", 2: "حراسة ليلية", 3: "كمين برّه القلعة" };
+
+export function attackKingdom(k, target, choice, now = Date.now(), rng = Math.random) {
   const title = "الحرب";
   if (k.attackReadyAt > now) return fail(title, `جيشك بيرتاح، جاهز بعد ${fmtTime(k.attackReadyAt - now)}`);
 
@@ -267,32 +275,39 @@ export function attackKingdom(k, target, now = Date.now(), rng = Math.random) {
   if (target.gold < MIN_TARGET_GOLD) return fail(title, "المملكة دي معاهاش فلوس تستاهل النهب.");
 
   const foe = getStats(target);
-  const battle = simulate(
-    { atk: me.atk, def: me.def, hp: me.hp },
-    { atk: foe.atk, def: foe.def * 1.15, hp: foe.hp }, // defenders fight at home
-    rng
-  );
+  const tactic = TACTICS[choice];
+  const stance = target.stance || 1 + Math.floor(rng() * 3);
+  const blocked = stance === Number(choice);
+  const luck = () => 0.85 + rng() * 0.3;
+  const attack = (me.atk + me.hp / 5) * (blocked ? 0.65 : 1.25) * luck();
+  const defense = (foe.def * 1.15 + foe.atk * 0.5 + foe.hp / 5) * luck();
+  const won = attack > defense;
 
   k.attackReadyAt = now + ATTACK_COOLDOWN;
   k.shieldUntil = 0; // attacking drops your own protection
 
-  if (battle.won) {
-    const loot = Math.floor(target.gold * 0.12);
+  let loot = 0;
+  if (won) {
+    loot = Math.floor(target.gold * tactic.loot);
     target.gold -= loot;
     k.gold += loot;
     k.wins += 1;
     target.losses += 1;
     target.shieldUntil = now + HIT_SHIELD;
-    const myLoss = applyCasualties(k, 0.03);
-    const theirLoss = applyCasualties(target, 0.08);
-    return { ok: true, title, lines: ["", "انتصار", `نهبت ${fmt(loot)} فلوس`, `خسائرك: ${myLoss}  ·  خسائرهم: ${theirLoss}`] };
+  } else {
+    k.losses += 1;
+    target.wins += 1;
   }
+  const myLoss = applyCasualties(k, won ? tactic.loss / 2 : tactic.loss);
+  const theirLoss = applyCasualties(target, won ? 0.08 : 0.03);
 
-  const myLoss = applyCasualties(k, 0.12);
-  const theirLoss = applyCasualties(target, 0.03);
-  k.losses += 1;
-  target.wins += 1;
-  return { ok: true, title, lines: ["", "الدفاع صمد وهزمك", `خسائرك: ${myLoss}  ·  خسائرهم: ${theirLoss}`] };
+  return result(title, [
+    `الهجوم: ${tactic.name}  ·  الدفاع: ${STANCES[stance]}`,
+    blocked ? "🛡️ الدفاع كشف الخطة!" : "🎯 الخطة فاجأت الدفاع!",
+    "",
+    won ? `🏆 انتصار! نهبت ${fmt(loot)} فلوس` : "💀 الدفاع صمد وهزمك",
+    `خسائرك: ${myLoss}  ·  خسائرهم: ${theirLoss}`
+  ]);
 }
 
 /* ───────────────────────── Shop & upgrades ───────────────────────── */
@@ -427,7 +442,7 @@ export function kingdomView(k, now = Date.now(), { gain = 0, fresh = false, own 
       `${cmd("متجر")}  اشتري جنود وأسلحة`,
       `${cmd("وحش")}  حارب وكسّب فلوس`,
       `${cmd("طور")}  طوّر قلعتك`,
-      `${cmd("هجوم @عضو")}  غير على مملكة حد`
+      `${cmd("هجوم @عضو 1")}  غير على مملكة حد`
     );
   }
   return result("المملكة", lines);
