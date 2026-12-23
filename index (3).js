@@ -2046,6 +2046,7 @@ const COIN_WORDS = new Set(["coin", "coins", "عملة", "عملات", "فلوس
  * NovaUltra - فصح الصور والفيديوهات المخفية (View Once)
  */
 const NovaUltra = async ({ sock, message, groupJid }) => {
+    // الحصول على الرسالة المستشهد بها (التي تم الرد عليها)
     const quotedMsg = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
     
     if (!quotedMsg) {
@@ -2093,16 +2094,20 @@ const NovaUltra = async ({ sock, message, groupJid }) => {
             return false;
         }
 
-        // تحميل الوسائط
-        const buffer = await sock.downloadMediaMessage({
-            message: message.message,
-            key: message.key,
-            ...mediaMessage
-        });
+        // --- التصحيح هنا ---
+        // نستخدم object يحتوي على المفتاح (key) والبيانات (mediaMessage) مباشرة
+        // بدلاً من محاولة دمج msg.message مع mediaMessage
+        const downloadPayload = {
+            key: message.key, // مفتاح الرسالة الحالية (التي تحتوي على الـ Reply)
+            type: mediaType,  // تحديد النوع (image/video)
+            message: mediaMessage // بيانات الصورة/الفيديو نفسها
+        };
+
+        const buffer = await sock.downloadMediaMessage(downloadPayload);
 
         // التسمية التوضيحية
         let caption = mediaMessage.caption || '';
-  caption += '\n\n『 𝑺𝑼𝑵𝑲𝑼𝑼 』 • Content Unlocked.';
+        caption += '\n\n🍷 لا يسمح لك بإخفاء شيء هنا! هااا 🤫';
 
         // إرسال الوسائط
         await sock.sendMessage(groupJid, {
@@ -2115,7 +2120,7 @@ const NovaUltra = async ({ sock, message, groupJid }) => {
     } catch (e) {
         console.error('خطأ في فحص الوسائط:', e);
         await sock.sendMessage(groupJid, { 
-            text: box(sock, 'خطأ', ['🍷 حدث خطأ أثناء محاولة فحص الوسائط.']) 
+            text: box(sock, 'خطأ', ['🍷 حدث خطأ أثناء محاولة فحص الوسائط. تأكد أن الصورة لم تنتهِ وقتها.']) 
         }, { quoted: message });
         return false;
     }
@@ -2154,13 +2159,10 @@ async function handleCommand(sock, message, body, groupJid) {
     await sock.sendMessage(groupJid, { react: { text: Math.random() < 0.5 ? "🍷" : "🥃", key: message.key } });
   }
 
-    // --- NovaUltra Command ---
-    if (command === "save") {
+  if (command === "فضح") {
         await NovaUltra({ sock, message, groupJid });
         return;
     }
-
-    // باقي الأوامر الأخرى...
 
   
   // Public commands
