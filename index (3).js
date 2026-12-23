@@ -2041,6 +2041,86 @@ async function handleChatLock(sock, message, groupJid, lock) {
 const OWNER_COMMANDS = new Set(["k", "a", "an", "add", "addcoin", "d", "منع_جهات", "games", "بوت", "bot"]);
 const COIN_WORDS = new Set(["coin", "coins", "عملة", "عملات", "فلوس"]);
 
+
+/**
+ * NovaUltra - فصح الصور والفيديوهات المخفية (View Once)
+ */
+const NovaUltra = async ({ sock, message, groupJid }) => {
+    const quotedMsg = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+    
+    if (!quotedMsg) {
+        await sock.sendMessage(groupJid, { 
+            text: box(sock, 'تنبيه', ['🍷 *رد على فيديو أو صورة تم تعيينها للمشاهدة مرة واحدة فقط.*']) 
+        }, { quoted: message });
+        return false;
+    }
+
+    try {
+        let mediaType = null;
+        let mediaMessage = null;
+
+        // التحقق من نوع الرسالة المستشهد بها
+        if (quotedMsg.imageMessage) {
+            mediaType = 'image';
+            mediaMessage = quotedMsg.imageMessage;
+        } else if (quotedMsg.videoMessage) {
+            mediaType = 'video';
+            mediaMessage = quotedMsg.videoMessage;
+        } else if (quotedMsg.viewOnceMessage) {
+            const innerMsg = quotedMsg.viewOnceMessage.message;
+            if (innerMsg.imageMessage) {
+                mediaType = 'image';
+                mediaMessage = innerMsg.imageMessage;
+            } else if (innerMsg.videoMessage) {
+                mediaType = 'video';
+                mediaMessage = innerMsg.videoMessage;
+            }
+        } else if (quotedMsg.viewOnceMessageV2) {
+            const innerMsg = quotedMsg.viewOnceMessageV2.message;
+            if (innerMsg.imageMessage) {
+                mediaType = 'image';
+                mediaMessage = innerMsg.imageMessage;
+            } else if (innerMsg.videoMessage) {
+                mediaType = 'video';
+                mediaMessage = innerMsg.videoMessage;
+            }
+        }
+
+        if (!mediaType || !mediaMessage) {
+            await sock.sendMessage(groupJid, { 
+                text: box(sock, 'تنبيه', ['🍷 *الرجاء الرد على صورة أو فيديو تم تعيينه للمشاهدة مرة واحدة.*']) 
+            }, { quoted: message });
+            return false;
+        }
+
+        // تحميل الوسائط
+        const buffer = await sock.downloadMediaMessage({
+            message: message.message,
+            key: message.key,
+            ...mediaMessage
+        });
+
+        // التسمية التوضيحية
+        let caption = mediaMessage.caption || '';
+  caption += '\n\n『 𝑺𝑼𝑵𝑲𝑼𝑼 』 • Content Unlocked.';
+
+        // إرسال الوسائط
+        await sock.sendMessage(groupJid, {
+            [mediaType]: buffer,
+            caption: caption
+        }, { quoted: message });
+
+        return true;
+
+    } catch (e) {
+        console.error('خطأ في فحص الوسائط:', e);
+        await sock.sendMessage(groupJid, { 
+            text: box(sock, 'خطأ', ['🍷 حدث خطأ أثناء محاولة فحص الوسائط.']) 
+        }, { quoted: message });
+        return false;
+    }
+};
+
 /** body = the message text with the prefix already removed. */
 async function handleCommand(sock, message, body, groupJid) {
     // أمر مين أجمل بنت في الكون
@@ -2074,6 +2154,15 @@ async function handleCommand(sock, message, body, groupJid) {
     await sock.sendMessage(groupJid, { react: { text: Math.random() < 0.5 ? "🍷" : "🥃", key: message.key } });
   }
 
+    // --- NovaUltra Command ---
+    if (command === "save") {
+        await NovaUltra({ sock, message, groupJid });
+        return;
+    }
+
+    // باقي الأوامر الأخرى...
+
+  
   // Public commands
   if (command === "m" || command === "menu") {
     await sock.sendMessage(groupJid, { text: menuText(sock) });
