@@ -426,9 +426,9 @@ function menuText(sock) {
 
 const GAME_COOLDOWN_MS = 3000;
 const cooldowns = new Map();
-const GUESS_REWARD = 50;
-const WORD_REWARD = 10;
-const FLAG_REWARD = 15;
+const GUESS_REWARD = 500;
+const WORD_REWARD = 100;
+const FLAG_REWARD = 150;
 const QUIZ_TIME_MS = 60 * 1000;
 
 let currentSock = null; // updated on every (re)connect, used by game timers
