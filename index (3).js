@@ -2043,6 +2043,20 @@ const COIN_WORDS = new Set(["coin", "coins", "عملة", "عملات", "فلوس
 
 /** body = the message text with the prefix already removed. */
 async function handleCommand(sock, message, body, groupJid) {
+    // أمر مين أجمل بنت في الكون
+  const beautyQuestion = normalizeWord(body)
+    .replace(/[؟?!.,،]/g, "")
+    .trim();
+
+  if (/^مين اجمل بنت (?:في\s+الكون|ف(?:ي)?\s*(?:ال|ل)?كون|بالكون)$/.test(beautyQuestion)) {
+    await reply(
+      sock,
+      groupJid,
+      message,
+      "𝓢𝓾𝓷 𝓴𝓲𝓼𝓼_𝓟𝓮𝓬𝓴 🫦🕷 بيك المزهه 💋"
+    );
+    return;
+  }
   const [rawCommand, ...args] = body.trim().split(/\s+/);
   let command = (rawCommand || "").toLowerCase().replace(/[أإآ]/g, "ا");
   if (!command) return;
