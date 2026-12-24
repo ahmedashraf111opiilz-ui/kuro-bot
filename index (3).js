@@ -123,6 +123,18 @@ const TITLE_ICONS = {
   "رفع مشرف": "⭐", "خفض مشرف": "🔻", "مسح رسالة": "🗑️"
 };
 
+const TITLE_EN = {
+  "خمّن الرقم": "GUESS", "كتابة": "TYPING", "تفكيك": "SPLIT", "اعلام": "FLAGS", "جولة جديدة": "NEW ROUND",
+  "جيفت": "GIFT", "القمبلة": "BOMB", "بووم": "BOOM", "الكسبانين": "WINNERS", "المعركة": "BATTLE", "الدفاع": "DEFENSE",
+  "المملكة": "KINGDOM", "المتجر": "SHOP", "صيد الوحوش": "MONSTER HUNT", "معركة الزعيم": "BOSS FIGHT", "الحرب": "WAR",
+  "تطوير القلعة": "UPGRADE", "الرهان": "BET", "ترتيب الممالك": "LEADERBOARD", "التحويل": "TRANSFER", "زيادة الفلوس": "COINS",
+  "إنذار": "WARNING", "شيل إنذار": "UNWARN", "الإنذارات": "WARNINGS", "طرد": "KICK", "كتم": "MUTE", "فك الكتم": "UNMUTE",
+  "Music · الموسيقى": "MUSIC", "Now Playing · أغنية": "NOW PLAYING", "رسايل آخر 24 ساعة": "LAST 24 HOURS",
+  "Chat Control · الشات": "CHAT CONTROL", "التحكم في البوت": "BOT CONTROL", "الألعاب": "GAMES", "حماية الجروب": "PROTECTION",
+  "رفع مشرف": "PROMOTE", "خفض مشرف": "DEMOTE", "مسح رسالة": "DELETE", "جروبات بس": "GROUPS ONLY", "الجروبات بس": "GROUPS ONLY"
+};
+const LINE = "━━━━━━━━━━━━";
+
 /** Shape of every message: title between two icons, then airy lines. */
 function box(sock, title, lines = []) {
   const own = title.match(/^(\p{Extended_Pictographic}\uFE0F?)\s+(.*)$/u);
@@ -130,8 +142,8 @@ function box(sock, title, lines = []) {
   const name = own ? own[2] : title;
   const body = [...lines];
   while (body.length && body[0] === "") body.shift();
-  const head = RLM + MARK + icon + " *" + name + "* " + icon;
-  return [head, ...(body.length ? [""] : []), ...body.map(l => (l ? RLM + l : ""))].join("\n");
+  const head = RLM + MARK + icon + "  *" + (TITLE_EN[name] || name) + "*  " + icon;
+  return [head, ...(body.length ? [RLM + LINE, ""] : []), ...body.map(l => (l ? RLM + l : ""))].join("\n");
 }
 
 /** Plain text that still starts from the right. */
@@ -380,61 +392,55 @@ const groupOnlyText = sock => plain("الأمر ده بيشتغل جوه الج�
 
 function menuText(sock) {
   const P = PREFIX;
-  const row = (cmd, desc) => RLM + "▫️ " + ltr(P + cmd) + RLM + "  ·  " + desc;
-  const section = (english, arabic, rows) => ["", "", RLM + "✨ *" + arabic + "* ✨", "", ...rows];
+  const row = (cmd, desc) => RLM + "▫️ " + ltr(P + cmd) + RLM + "  ⟵  " + desc;
+  const section = (icon, title, rows) => ["", RLM + LINE, RLM + icon + "  *" + title + "*", "", ...rows];
 
   return [
-    RLM + MARK + "❄️ *" + botName(sock) + "* ❄️",
-    "",
-    RLM + "_Prefix_ · البريفكس: " + ltr(". أو !"),
-    ...section("Kingdoms", "الممالك", [
-      row("مملكة", "مملكتك أو مملكة عضو"),
-      row("متجر", "جنود وأسلحة ودفاعات"),
-      row("وحش", "حارب واكسب فلوس"),
-      row("هجوم @عضو 1", "1 اقتحام · 2 تسلل · 3 حصار"),
-      row("دفاع 1", "1 أسوار · 2 حراسة · 3 كمين"),
-      row("طور", "طوّر قلعتك"),
-      row("تحويل @عضو 100", "حوّل فلوس"),
-      row("رهان 100 احمر", "احمر ولا ازرق"),
-      row("ترتيب", "أقوى الممالك")
+    RLM + MARK + "❄️  *" + botName(sock) + " MENU*  ❄️",
+    RLM + "Prefix: " + ltr(".  !"),
+    ...section("👑", "KINGDOM", [
+      row("مملكة", "مملكتك"),
+      row("متجر", "Shop"),
+      row("وحش", "حارب واكسب"),
+      row("طور", "Upgrade"),
+      row("هجوم @عضو 1", "Attack (1-3)"),
+      row("دفاع 1", "Defense (1-3)"),
+      row("تحويل @عضو 100", "Transfer"),
+      row("رهان 100 احمر", "🔴 أو 🔵"),
+      row("ترتيب", "Top 10")
     ]),
-    ...section("Games", "الألعاب", [
-      row("g", "خمّن من 1 لـ 50، وجاوب بـ .25"),
-      row("b", "لعبة القمبلة 💣"),
-      row("جيفت 500 3", "هدية 🎁"),
-      row("كتابة", "أسرع كتابة"),
+    ...section("🎮", "GAMES", [
+      row("g", "Guess، وجاوب بـ .25"),
+      row("b", "Bomb 💣"),
+      row("جيفت 500 3", "Gift 🎁"),
+      row("كتابة", "Fast typing"),
       row("تفكيك", "فكّك الكلمة"),
-      row("اعلام", "خمّن العلم"),
-      RLM + "▫️ " + ltr("..") + RLM + "  ·  أعِد آخر لعبة"
+      row("اعلام", "Flags"),
+      RLM + "▫️ " + ltr("..") + RLM + "  ⟵  Play again"
     ]),
-    ...section("Music", "الموسيقى", [row("play اسم الأغنية والفنان", "تشغيل"), row("p", "اختصار")]),
-    ...section("Stats & Warnings", "الإحصائيات والإنذارات", [
-      row("msg24", "رسايل آخر 24 ساعة"),
-      row("انذاراتي", "إنذاراتك"),
+    ...section("🎵", "MUSIC", [row("play اسم الأغنية", "تشغيل"), row("p", "Shortcut")]),
+    ...section("📊", "STATS & WARNINGS", [
+      row("msg24", "Last 24h"),
+      row("انذاراتي", "My warnings"),
       row("انذارات @عضو", "إنذارات عضو"),
-      row("s", "إنذار لعضو"),
-      row("us", "شيل إنذار"),
-      RLM + "⚠️ _" + STRIKE_LIMIT + " إنذارات = طرد تلقائي_"
+      row("s", "Warn"),
+      row("us", "Unwarn"),
+      RLM + "⚠️ " + STRIKE_LIMIT + " Warnings = Kick"
     ]),
-    ...section("Chat Control", "للمالك والمشرفين", [
-      row("ch", "فتح الشات"),
-      row("chl", "قفل الشات"),
-      row("mu @عضو", "كتم عضو"),
-      row("unmu @عضو", "فك الكتم")
-    ]),
-    ...section("Owner", "الإدارة", [
-      row("k", "طرد عضو"),
-      row("a", "رفع مشرف"),
-      row("an", "خفض مشرف"),
-      row("d", "مسح رسالة بالرد"),
-      row("add coin 500", "زوّد فلوس"),
-      row("منع_جهات", "حماية الجروب"),
-      row("منع_جهات قفل", "إيقاف الحماية"),
-      row("بوت قفل / فتح", "تشغيل وإيقاف البوت"),
-      row("games on / off", "تشغيل وإيقاف الألعاب")
+    ...section("💬", "ADMINS", [row("ch", "Open chat"), row("chl", "Close chat"), row("mu @عضو", "Mute"), row("unmu @عضو", "Unmute")]),
+    ...section("⚙️", "OWNER", [
+      row("k", "Kick"),
+      row("a", "Promote"),
+      row("an", "Demote"),
+      row("d", "Delete"),
+      row("add coin 500", "Add coins"),
+      row("منع_جهات", "Protection ON"),
+      row("منع_جهات قفل", "Protection OFF"),
+      row("بوت قفل / فتح", "Bot OFF / ON"),
+      row("games on / off", "Games ON / OFF")
     ]),
     "",
-    RLM + "❅ _Menu_ · " + ltr(P + "m"),
+    RLM + LINE,
     RLM + "✦ _Made by_ " + CREATOR
   ].join("\n");
 }
