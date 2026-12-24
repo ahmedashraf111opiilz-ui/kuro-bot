@@ -12,7 +12,7 @@ export const config = { prefix: "." };
 /** Shows a command the way it is typed (dot on the left) even inside an Arabic sentence. */
 export const cmd = text => "\u202A" + config.prefix + text + "\u202C";
 
-export const MAX_LEVEL = 10;
+export const MAX_LEVEL = 30;
 const INCOME_CAP_HOURS = 10;
 const MONSTER_COOLDOWN = 5 * MINUTE;
 const ATTACK_COOLDOWN = 20 * MINUTE;
@@ -47,7 +47,26 @@ export const ITEMS = [
   { id: 15, cat: "pet", name: "دب حارس", cost: 600, growth: 1.35, level: 2, max: 5, def: 16, hp: 30 },
   { id: 16, cat: "pet", name: "أوزة ذهبية", cost: 900, growth: 1.35, level: 3, max: 5, income: 35 },
   { id: 17, cat: "pet", name: "صقر الغنائم", cost: 1500, growth: 1.35, level: 4, max: 5, lootBonus: 0.1 },
-  { id: 18, cat: "pet", name: "فرخ تنين", cost: 9000, growth: 1.35, level: 7, max: 3, atk: 70, def: 40, hp: 80 }
+  { id: 18, cat: "pet", name: "فرخ تنين", cost: 9000, growth: 1.35, level: 7, max: 3, atk: 70, def: 40, hp: 80 },
+  // مستويات أعلى
+  { id: 19, cat: "soldier", name: "حارس ملكي", cost: 900, growth: 1.03, level: 9, atk: 30, def: 20, hp: 60 },
+  { id: 20, cat: "soldier", name: "فيل حرب", cost: 5000, growth: 1.03, level: 15, atk: 150, def: 90, hp: 300 },
+  { id: 21, cat: "soldier", name: "فارس التنين", cost: 30000, growth: 1.03, level: 23, atk: 800, def: 400, hp: 1200 },
+  { id: 22, cat: "weapon", name: "منجنيق", cost: 20000, growth: 1.18, level: 9, atk: 420 },
+  { id: 23, cat: "weapon", name: "مدفع", cost: 60000, growth: 1.18, level: 13, atk: 1100 },
+  { id: 24, cat: "weapon", name: "رمح البرق", cost: 200000, growth: 1.18, level: 18, atk: 2800 },
+  { id: 25, cat: "weapon", name: "سيف الأساطير", cost: 800000, growth: 1.18, level: 24, atk: 7500 },
+  { id: 26, cat: "weapon", name: "شعلة العنقاء", cost: 3000000, growth: 1.18, level: 30, atk: 18000 },
+  { id: 27, cat: "defense", name: "سور فولاذي", cost: 20000, growth: 1.18, level: 9, def: 350 },
+  { id: 28, cat: "defense", name: "حصن داخلي", cost: 80000, growth: 1.18, level: 14, def: 1100 },
+  { id: 29, cat: "defense", name: "درع سحري", cost: 400000, growth: 1.18, level: 20, def: 3600 },
+  { id: 30, cat: "defense", name: "حارس العمالقة", cost: 2000000, growth: 1.18, level: 27, def: 11000 },
+  { id: 31, cat: "building", name: "مزرعة", cost: 1000, growth: 1.35, level: 3, max: 10, income: 60 },
+  { id: 32, cat: "building", name: "سوق", cost: 10000, growth: 1.35, level: 8, max: 10, income: 300 },
+  { id: 33, cat: "building", name: "منجم دهب", cost: 80000, growth: 1.35, level: 14, max: 10, income: 1500 },
+  { id: 34, cat: "building", name: "ميناء", cost: 500000, growth: 1.35, level: 21, max: 10, income: 6000 },
+  { id: 35, cat: "building", name: "بنك ملكي", cost: 3000000, growth: 1.35, level: 28, max: 5, income: 25000 },
+  { id: 36, cat: "pet", name: "عنقاء", cost: 250000, growth: 1.35, level: 20, max: 3, atk: 900, def: 600, hp: 1500 }
 ];
 
 const ITEM_BY_ID = new Map(ITEMS.map(i => [i.id, i]));
@@ -56,6 +75,7 @@ const CATEGORIES = [
   ["soldier", "الجيش"],
   ["weapon", "الأسلحة"],
   ["defense", "الدفاعات"],
+  ["building", "المباني"],
   ["pet", "الحيوانات"]
 ];
 
@@ -352,22 +372,92 @@ export function buy(k, token, qty = 1) {
   return result(title, [`اشتريت ${qty} × ${item.name}`, `دفعت ${fmt(total)}  ·  فاضل ${fmt(k.gold)}`]);
 }
 
-export const upgradeCost = level => Math.round(400 * 2.1 ** (level - 1));
+export const upgradeCost = level => Math.round(400 * 1.45 ** (level - 1));
 
 export function upgrade(k) {
   const title = "تطوير القلعة";
   if (k.level >= MAX_LEVEL) return fail(title, "قلعتك وصلت لأعلى ليفل.");
 
   const cost = upgradeCost(k.level);
-  if (k.gold < cost) return fail(title, `محتاج ${fmt(cost)} فلوس للتطوير`, `معاك: ${fmt(k.gold)}`);
+  if (k.gold < cost) return fail(title, `🏰 محتاج *${fmt(cost)}* فلوس للتطوير`, `💰 معاك: *${fmt(k.gold)}*`);
 
   k.gold -= cost;
   k.level += 1;
   const unlocked = ITEMS.filter(i => i.level === k.level).map(i => i.name);
-  const lines = [`قلعتك بقت ليفل ${k.level}`, `دفعت ${fmt(cost)}  ·  الدخل: ${fmt(getStats(k).income)} في الساعة`];
-  if (unlocked.length) lines.push(`اتفتح: ${unlocked.join("، ")}`);
-  if (k.level < MAX_LEVEL) lines.push(`التطوير الجاي: ${fmt(upgradeCost(k.level))} فلوس`);
+  const lines = [`🏰 قلعتك بقت ليفل *${k.level}*`, `💸 دفعت: *${fmt(cost)}*`, `📈 الدخل: *${fmt(getStats(k).income)}* في الساعة`];
+  if (unlocked.length) lines.push(`🔓 اتفتح: *${unlocked.join("، ")}*`);
+  if (k.level < MAX_LEVEL) lines.push(`⏭️ التطوير الجاي: *${fmt(upgradeCost(k.level))}* فلوس`);
   return result(title, lines);
+}
+
+/* ───────────────────────── البازار (هدايا ومقتنيات) ─────────────────────────
+   بيفتح بالقوة (power) أو الدفاع (def) مش بالليفل. مفيش بيع، عشان الهدية يبقى ليها قيمة.
+──────────────────────────────────────────────────────────────── */
+
+export const LUXURY = [
+  { id: 1, icon: "🥤", name: "كولا", cost: 5_000 },
+  { id: 2, icon: "🍔", name: "برجر", cost: 12_000 },
+  { id: 3, icon: "🍕", name: "بيتزا", cost: 25_000 },
+  { id: 4, icon: "🍣", name: "سوشي", cost: 60_000, stat: "power", need: 500 },
+  { id: 5, icon: "🎂", name: "تورتة", cost: 150_000, stat: "power", need: 1_500 },
+  { id: 6, icon: "🌹", name: "بوكيه ورد", cost: 300_000, stat: "def", need: 500 },
+  { id: 7, icon: "⌚", name: "ساعة فاخرة", cost: 800_000, stat: "power", need: 4_000 },
+  { id: 8, icon: "💛", name: "خاتم دهب", cost: 1_500_000, stat: "def", need: 2_000 },
+  { id: 9, icon: "💎", name: "ألماس", cost: 4_000_000, stat: "power", need: 10_000 },
+  { id: 10, icon: "💍", name: "خاتم ماسي", cost: 9_000_000, stat: "def", need: 6_000 },
+  { id: 11, icon: "👑", name: "تاج ملكي", cost: 25_000_000, stat: "power", need: 30_000 }
+];
+
+const STAT_LABEL = { power: "قوة", def: "دفاع" };
+
+export function findLuxury(token) {
+  const t = normalizeAr(token);
+  return LUXURY.find(i => String(i.id) === t || normalizeAr(i.name) === t) || null;
+}
+
+const bagList = k => LUXURY.filter(i => k.bag?.[i.id]).map(i => `${i.id}. ${i.icon} ${i.name} × ${k.bag[i.id]}`);
+
+export function bazaarView(k) {
+  const s = getStats(k);
+  const lines = [`💰 معاك: *${fmt(k.gold)}*`];
+  for (const i of LUXURY) {
+    const open = !i.stat || s[i.stat] >= i.need;
+    lines.push(`${i.id}. ${i.icon} *${i.name}*  ·  ${open ? fmt(i.cost) : `🔒 ${STAT_LABEL[i.stat]} ${fmt(i.need)}`}`);
+  }
+  lines.push(`للشراء: ${cmd("بازار 3")}`, `للإهداء: ${cmd("اهدي @عضو 3")}`, `مقتنياتك: ${cmd("شنطتي")}`);
+  return result("البازار", lines);
+}
+
+export function buyLuxury(k, token, qty = 1) {
+  const title = "البازار";
+  const item = findLuxury(token);
+  if (!item) return fail(title, `مش لاقي الحاجة دي، شوف الأرقام من ${cmd("بازار")}`);
+  if (item.stat && getStats(k)[item.stat] < item.need) {
+    return fail(title, `🔒 ${item.name} محتاج ${STAT_LABEL[item.stat]} *${fmt(item.need)}*`);
+  }
+  qty = Math.min(20, Math.max(1, Math.floor(qty) || 1));
+  const total = item.cost * qty;
+  if (k.gold < total) return fail(title, "فلوسك مش كفاية.", `السعر: *${fmt(total)}*`, `معاك: *${fmt(k.gold)}*`);
+  k.gold -= total;
+  k.bag ||= {};
+  k.bag[item.id] = (k.bag[item.id] || 0) + qty;
+  return result(title, [`${item.icon} اشتريت *${qty} × ${item.name}*`, `💸 دفعت: *${fmt(total)}*`]);
+}
+
+export function bagView(k) {
+  const list = bagList(k);
+  return result("الشنطة", list.length ? list : [`شنطتك فاضية، شوف ${cmd("بازار")}`]);
+}
+
+export function giveLuxury(from, to, token) {
+  const title = "اهداء";
+  const item = findLuxury(token);
+  if (!item) return fail(title, `اكتب رقم الحاجة من ${cmd("شنطتي")}`);
+  if (!from.bag?.[item.id]) return fail(title, `معندكش ${item.name} في شنطتك.`);
+  if (--from.bag[item.id] === 0) delete from.bag[item.id];
+  to.bag ||= {};
+  to.bag[item.id] = (to.bag[item.id] || 0) + 1;
+  return result(title, [`${item.icon} *${item.name}*`]);
 }
 
 /* ───────────────────────── Betting ───────────────────────── */
@@ -412,28 +502,30 @@ export function bet(k, args, rng = Math.random) {
     return result(title, [...head, `🎉 مبروك! كسبت *${fmt(amount)}*`, `💰 رصيدك: *${fmt(k.gold)}*`]);
   }
   k.gold -= amount;
-  return result(title, [...head, `💸 راحت منك *${fmt(amount)}*، حظ أحلى المرة الجاية 🍀`, `💰 رصيدك: *${fmt(k.gold)}*`], false);
+  return result(title, [...head, `💸 راحت منك *${fmt(amount)}*`, `💰 رصيدك: *${fmt(k.gold)}*`], false);
 }
 
 /* ───────────────────────── Views ───────────────────────── */
 
 export function kingdomView(k, now = Date.now(), { gain = 0, fresh = false, own = true } = {}) {
   const s = getStats(k);
-  const lines = ["", `🏰 *${kName(k)}*`, `⭐ Level: *${k.level}*`, ""];
-  lines.push("💰 *WALLET*");
-  lines.push(`▫️ Coins: *${fmt(k.gold)}*`, `▫️ Income: *${fmt(s.income)}* / ساعة`, "");
-  lines.push("⚔️ *ARMY*");
-  lines.push(`▫️ Attack: *${fmt(s.atk)}*`, `▫️ Defense: *${fmt(s.def)}*`, `▫️ Soldiers: *${fmt(s.soldiers)}*`, `▫️ Power: *${fmt(s.power)}*`);
-  if (s.pets.length) lines.push(`▫️ Pets: ${s.pets.join("، ")}`);
-  lines.push("", "🏆 *PROGRESS*");
-  lines.push(`▫️ Monster stage: *${k.stage}*`, `▫️ Wins: *${k.wins}*`, `▫️ Losses: *${k.losses}*`);
-  if (k.shieldUntil > now) lines.push(`▫️ Shield: ${fmtTime(k.shieldUntil - now)}`);
+  const lines = ["", `*${kName(k)}*  ·  ليفل ${k.level}`, ""];
+  lines.push(`الفلوس: ${fmt(k.gold)}`);
+  lines.push(`الهجوم: ${fmt(s.atk)}  ·  الدفاع: ${fmt(s.def)}`);
+  lines.push(`الجنود: ${fmt(s.soldiers)}  ·  القوة: ${fmt(s.power)}`);
+  if (s.pets.length) lines.push(`الحيوانات: ${s.pets.join("، ")}`);
+  lines.push(`الدخل: ${fmt(s.income)} في الساعة`);
+  lines.push(`مرحلة الوحش: ${k.stage}`);
+  lines.push(`الحروب: فوز ${k.wins}  ·  خسارة ${k.losses}`);
+  if (k.shieldUntil > now) lines.push(`محمية لمدة ${fmtTime(k.shieldUntil - now)}`);
+  const owned = LUXURY.filter(i => k.bag?.[i.id]).map(i => `${i.icon}×${k.bag[i.id]}`);
+  if (owned.length) lines.push(`المقتنيات: ${owned.join("  ")}`);
 
   if (own) {
-    lines.push("", "⏳ *STATUS*");
-    if (gain > 0) lines.push(`▫️ اتجمّع لك +*${fmt(gain)}* فلوس`);
-    lines.push(`▫️ Hunt: ${k.monsterReadyAt > now ? fmtTime(k.monsterReadyAt - now) : "Ready ✅"}`);
-    lines.push(`▫️ War: ${k.attackReadyAt > now ? fmtTime(k.attackReadyAt - now) : "Ready ✅"}`);
+    lines.push("");
+    if (gain > 0) lines.push(`اتجمّع لك +${fmt(gain)} فلوس`);
+    lines.push(k.monsterReadyAt > now ? `الصيد بعد ${fmtTime(k.monsterReadyAt - now)}` : "الصيد: جاهز");
+    lines.push(k.attackReadyAt > now ? `الحرب بعد ${fmtTime(k.attackReadyAt - now)}` : "الحرب: جاهزة");
   }
   if (fresh) {
     lines.push(
