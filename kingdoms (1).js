@@ -179,7 +179,7 @@ function applyCasualties(k, pct) {
   return lost;
 }
 
-/* ───────────────────────── Combat ───────────────────────── */
+/* ───────────────────────── Combat ──────────────ا─────────── */
 
 function simulate(a, d, rng) {
   const A = { ...a };
