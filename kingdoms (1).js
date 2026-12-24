@@ -179,7 +179,7 @@ function applyCasualties(k, pct) {
   return lost;
 }
 
-/* ───────────────────────── Combat ──────────────ا─────────── */
+/* ───────────────────────── Combat ───────────────────────── */
 
 function simulate(a, d, rng) {
   const A = { ...a };
@@ -419,21 +419,21 @@ export function bet(k, args, rng = Math.random) {
 
 export function kingdomView(k, now = Date.now(), { gain = 0, fresh = false, own = true } = {}) {
   const s = getStats(k);
-  const lines = ["", `🏰 *${kName(k)}*  ·  ليفل *${k.level}*`, ""];
-  lines.push(`💰 الفلوس: *${fmt(k.gold)}*`);
-  lines.push(`📈 الدخل: *${fmt(s.income)}* في الساعة`, "");
-  lines.push(`🗡️ الهجوم: *${fmt(s.atk)}*  ·  🛡️ الدفاع: *${fmt(s.def)}*`);
-  lines.push(`🪖 الجنود: *${fmt(s.soldiers)}*  ·  💪 القوة: *${fmt(s.power)}*`);
-  if (s.pets.length) lines.push(`🐾 ${s.pets.join("، ")}`);
-  lines.push("", `👹 مرحلة الوحش: *${k.stage}*`);
-  lines.push(`🏆 فوز *${k.wins}*  ·  خسارة *${k.losses}*`);
-  if (k.shieldUntil > now) lines.push(`🔰 محمية لمدة ${fmtTime(k.shieldUntil - now)}`);
+  const lines = ["", `🏰 *${kName(k)}*`, `⭐ Level: *${k.level}*`, ""];
+  lines.push("💰 *WALLET*");
+  lines.push(`▫️ Coins: *${fmt(k.gold)}*`, `▫️ Income: *${fmt(s.income)}* / ساعة`, "");
+  lines.push("⚔️ *ARMY*");
+  lines.push(`▫️ Attack: *${fmt(s.atk)}*`, `▫️ Defense: *${fmt(s.def)}*`, `▫️ Soldiers: *${fmt(s.soldiers)}*`, `▫️ Power: *${fmt(s.power)}*`);
+  if (s.pets.length) lines.push(`▫️ Pets: ${s.pets.join("، ")}`);
+  lines.push("", "🏆 *PROGRESS*");
+  lines.push(`▫️ Monster stage: *${k.stage}*`, `▫️ Wins: *${k.wins}*`, `▫️ Losses: *${k.losses}*`);
+  if (k.shieldUntil > now) lines.push(`▫️ Shield: ${fmtTime(k.shieldUntil - now)}`);
 
   if (own) {
-    lines.push("");
-    if (gain > 0) lines.push(`اتجمّع لك +${fmt(gain)} فلوس`);
-    lines.push(k.monsterReadyAt > now ? `الصيد بعد ${fmtTime(k.monsterReadyAt - now)}` : "الصيد: جاهز");
-    lines.push(k.attackReadyAt > now ? `الحرب بعد ${fmtTime(k.attackReadyAt - now)}` : "الحرب: جاهزة");
+    lines.push("", "⏳ *STATUS*");
+    if (gain > 0) lines.push(`▫️ اتجمّع لك +*${fmt(gain)}* فلوس`);
+    lines.push(`▫️ Hunt: ${k.monsterReadyAt > now ? fmtTime(k.monsterReadyAt - now) : "Ready ✅"}`);
+    lines.push(`▫️ War: ${k.attackReadyAt > now ? fmtTime(k.attackReadyAt - now) : "Ready ✅"}`);
   }
   if (fresh) {
     lines.push(
