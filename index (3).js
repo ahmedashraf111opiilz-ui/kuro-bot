@@ -120,7 +120,7 @@ const TITLE_ICONS = {
   "إنذار": "⚠️", "شيل إنذار": "✅", "الإنذارات": "📋", "طرد": "🚪", "كتم": "🔇", "فك الكتم": "🔊",
   "Music · الموسيقى": "🎵", "Now Playing · أغنية": "🎧", "رسايل آخر 24 ساعة": "📊",
   "Chat Control · الشات": "💬", "التحكم في البوت": "⚙️", "الألعاب": "🎮", "حماية الجروب": "🛡️",
-  "رفع مشرف": "⭐", "خفض مشرف": "🔻", "مسح رسالة": "🗑️"
+  "البازار": "🛍️", "الشنطة": "🎒", "اهداء": "💝", "رفع مشرف": "⭐", "خفض مشرف": "🔻", "مسح رسالة": "🗑️"
 };
 
 const TITLE_EN = {
@@ -130,20 +130,32 @@ const TITLE_EN = {
   "تطوير القلعة": "UPGRADE", "الرهان": "BET", "ترتيب الممالك": "LEADERBOARD", "التحويل": "TRANSFER", "زيادة الفلوس": "COINS",
   "إنذار": "WARNING", "شيل إنذار": "UNWARN", "الإنذارات": "WARNINGS", "طرد": "KICK", "كتم": "MUTE", "فك الكتم": "UNMUTE",
   "Music · الموسيقى": "MUSIC", "Now Playing · أغنية": "NOW PLAYING", "رسايل آخر 24 ساعة": "LAST 24 HOURS",
-  "Chat Control · الشات": "CHAT CONTROL", "التحكم في البوت": "BOT CONTROL", "الألعاب": "GAMES", "حماية الجروب": "PROTECTION",
+  "Chat Control · الشات": "CHAT CONTROL", "التحكم في البوت": "BOT CONTROL", "الألعاب": "GAMES", "حماية الجروب": "PROTECTION", "البازار": "BAZAAR", "الشنطة": "MY BAG", "اهداء": "DELIVERY",
   "رفع مشرف": "PROMOTE", "خفض مشرف": "DEMOTE", "مسح رسالة": "DELETE", "جروبات بس": "GROUPS ONLY", "الجروبات بس": "GROUPS ONLY"
 };
 const LINE = "━━━━━━━━━━━━";
+// الإطار الملكي: LRE..PDF بيمنع واتساب يقلب زوايا الإطار
+const CROWN_TOP = RLM + ltr("╔═══ 👑 ═══╗");
+const CROWN_BOTTOM = RLM + ltr("╚═══ 👑 ═══╝");
+
+/** These two keep the first (classic) Arabic look. */
+const CLASSIC = new Set(["المملكة", "المتجر"]);
 
 /** Shape of every message: title between two icons, then airy lines. */
 function box(sock, title, lines = []) {
+  if (CLASSIC.has(title)) {
+    const old = [...lines];
+    while (old.length && old[0] === "") old.shift();
+    return [RLM + MARK + "❄ ▍ *" + title + "*", RLM + "┈┈┈┈┈┈ ✦ ┈┈┈┈┈┈", ...old.map(l => (l ? RLM + l : ""))].join("\n");
+  }
   const own = title.match(/^(\p{Extended_Pictographic}\uFE0F?)\s+(.*)$/u);
   const icon = own ? own[1] : TITLE_ICONS[title] || "✨";
   const name = own ? own[2] : title;
   const body = [...lines];
   while (body.length && body[0] === "") body.shift();
-  const head = RLM + MARK + icon + "  *" + (TITLE_EN[name] || name) + "*  " + icon;
-  return [head, ...(body.length ? [RLM + LINE, ""] : []), ...body.map(l => (l ? RLM + l : ""))].join("\n");
+  const head = [MARK + CROWN_TOP, RLM + "     " + icon + " *" + (TITLE_EN[name] || name) + "*", CROWN_BOTTOM].join("\n");
+  const spaced = body.filter(l => l !== "").map(l => RLM + l).join("\n\n"); // سطر فاضي بين كل سطرين
+  return [head, ...(spaced ? ["", spaced] : [])].join("\n");
 }
 
 /** Plain text that still starts from the right. */
@@ -393,14 +405,19 @@ const groupOnlyText = sock => plain("الأمر ده بيشتغل جوه الج�
 function menuText(sock) {
   const P = PREFIX;
   const row = (cmd, desc) => RLM + "▫️ " + ltr(P + cmd) + RLM + "  ⟵  " + desc;
-  const section = (icon, title, rows) => ["", RLM + LINE, RLM + icon + "  *" + title + "*", "", ...rows];
+  const section = (icon, title, rows) => ["", "", CROWN_TOP, RLM + "     " + icon + " *" + title + "*", CROWN_BOTTOM, "", ...rows];
 
   return [
-    RLM + MARK + "❄️  *" + botName(sock) + " MENU*  ❄️",
+    MARK + CROWN_TOP,
+    RLM + "     ❄️ *" + botName(sock) + " MENU*",
+    CROWN_BOTTOM,
     RLM + "Prefix: " + ltr(".  !"),
     ...section("👑", "KINGDOM", [
       row("مملكة", "مملكتك"),
       row("متجر", "Shop"),
+      row("بازار", "أكل وهدايا فخمة"),
+      row("شنطتي", "My bag"),
+      row("اهدي @عضو 3", "إهداء"),
       row("وحش", "حارب واكسب"),
       row("طور", "Upgrade"),
       row("هجوم @عضو 1", "Attack (1-3)"),
@@ -1407,6 +1424,10 @@ const KINGDOM_ALIASES = {
   "وحش": "monster",
   "هجوم": "attack",
   "دفاع": "defend",
+  "بازار": "bazaar",
+  "البازار": "bazaar",
+  "شنطتي": "bag",
+  "اهدي": "give",
   "طور": "upgrade",
   "ترتيب": "top",
   "تحويل": "transfer",
@@ -1596,6 +1617,29 @@ async function handleKingdom(sock, message, action, args, groupJid) {
         }
       }
     }
+  } else if (action === "bazaar") {
+    const parts = args.map(toAsciiDigits);
+    let qty = 1;
+    if (parts.length > 1 && /^\d+$/.test(parts[parts.length - 1])) qty = Number(parts.pop());
+    await send(parts.length ? K.buyLuxury(mine, parts.join(" "), qty) : K.bazaarView(mine));
+  } else if (action === "bag") {
+    await send(K.bagView(mine));
+  } else if (action === "give") {
+    const target = priv ? null : resolveTarget(sock, message, groupJid, metadata);
+    const item = args.filter(a => !a.startsWith("@")).map(toAsciiDigits).join(" ");
+    if (priv) {
+      await groupOnly();
+    } else if (!target || !item) {
+      await note("اهداء", `اعمل منشن أو رد على رسالته واكتب رقم الحاجة: ${ltr(PREFIX + "اهدي @عضو 3")}`);
+    } else if (target.id === me.id) {
+      await note("اهداء", "مينفعش تهدي نفسك.");
+    } else if (!group[target.id]) {
+      await note("اهداء", "العضو ده لسه ماعملش مملكة.");
+    } else {
+      const r = K.giveLuxury(mine, group[target.id], item);
+      if (r.ok) r.lines.push(`من @${userPart(me.jid)} لـ @${userPart(target.jid)} 💝`);
+      await send(r, r.ok ? [me.jid, target.jid] : undefined);
+    }
   } else if (action === "defend") {
     const stance = Number(toAsciiDigits(args[0] || ""));
     if (!K.STANCES[stance]) {
@@ -1630,7 +1674,7 @@ async function handleAddCoin(sock, message, rest, groupJid) {
     ]);
 
   const tokens = rest.map(toAsciiDigits);
-  const amountIndex = tokens.findIndex(t => /^[+-]?\d{1,7}$/.test(t));
+  const amountIndex = tokens.findIndex(t => /^[+-]?\d{1,10}$/.test(t));
   if (amountIndex === -1) return usage();
   const amount = Number(tokens[amountIndex]);
   if (!amount) return usage();
