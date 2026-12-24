@@ -109,15 +109,29 @@ async function setBotState(scope, off) {
 const RLM = "\u200F";
 const LRE = "\u202A";
 const PDF = "\u202C";
-const MARK = "▍"; // also used to recognise the bot's own messages
-const RULE = "┈┈┈┈┈┈ ✦ ┈┈┈┈┈┈";
+const MARK = "\u2063"; // invisible // also used to recognise the bot's own messages
 
 const ltr = text => LRE + text + PDF;
 
+const TITLE_ICONS = {
+  "خمّن الرقم": "🔢", "كتابة": "✍️", "تفكيك": "🧩", "اعلام": "🌍", "جولة جديدة": "🔁",
+  "المملكة": "👑", "المتجر": "🛒", "صيد الوحوش": "👹", "معركة الزعيم": "🐉", "الحرب": "⚔️",
+  "تطوير القلعة": "🏰", "الرهان": "🎲", "ترتيب الممالك": "🏆", "التحويل": "💸", "زيادة الفلوس": "💰",
+  "إنذار": "⚠️", "شيل إنذار": "✅", "الإنذارات": "📋", "طرد": "🚪", "كتم": "🔇", "فك الكتم": "🔊",
+  "Music · الموسيقى": "🎵", "Now Playing · أغنية": "🎧", "رسايل آخر 24 ساعة": "📊",
+  "Chat Control · الشات": "💬", "التحكم في البوت": "⚙️", "الألعاب": "🎮", "حماية الجروب": "🛡️",
+  "رفع مشرف": "⭐", "خفض مشرف": "🔻", "مسح رسالة": "🗑️"
+};
+
+/** Shape of every message: title between two icons, then airy lines. */
 function box(sock, title, lines = []) {
+  const own = title.match(/^(\p{Extended_Pictographic}\uFE0F?)\s+(.*)$/u);
+  const icon = own ? own[1] : TITLE_ICONS[title] || "✨";
+  const name = own ? own[2] : title;
   const body = [...lines];
   while (body.length && body[0] === "") body.shift();
-  return [RLM + "❄ " + MARK + " *" + title + "*", RLM + RULE, ...body.map(l => (l ? RLM + l : ""))].join("\n");
+  const head = RLM + MARK + icon + " *" + name + "* " + icon;
+  return [head, ...(body.length ? [""] : []), ...body.map(l => (l ? RLM + l : ""))].join("\n");
 }
 
 /** Plain text that still starts from the right. */
@@ -366,12 +380,12 @@ const groupOnlyText = sock => plain("الأمر ده بيشتغل جوه الج�
 
 function menuText(sock) {
   const P = PREFIX;
-  const row = (cmd, desc) => RLM + "│ " + ltr(P + cmd) + RLM + "  ·  " + desc;
-  const section = (english, arabic, rows) => ["", RLM + "╭┈ ✦ *" + english + "* · " + arabic, ...rows, RLM + "╰┈┈┈┈┈┈┈┈┈┈"];
+  const row = (cmd, desc) => RLM + "▫️ " + ltr(P + cmd) + RLM + "  ·  " + desc;
+  const section = (english, arabic, rows) => ["", "", RLM + "✨ *" + arabic + "* ✨", "", ...rows];
 
   return [
-    RLM + "☃︎ " + MARK + " *" + botName(sock) + "* · _Winter Menu_",
-    RLM + RULE,
+    RLM + MARK + "❄️ *" + botName(sock) + "* ❄️",
+    "",
     RLM + "_Prefix_ · البريفكس: " + ltr(". أو !"),
     ...section("Kingdoms", "الممالك", [
       row("مملكة", "مملكتك أو مملكة عضو"),
@@ -391,7 +405,7 @@ function menuText(sock) {
       row("كتابة", "أسرع كتابة"),
       row("تفكيك", "فكّك الكلمة"),
       row("اعلام", "خمّن العلم"),
-      RLM + "│ " + ltr("..") + RLM + "  ·  أعِد آخر لعبة"
+      RLM + "▫️ " + ltr("..") + RLM + "  ·  أعِد آخر لعبة"
     ]),
     ...section("Music", "الموسيقى", [row("play اسم الأغنية والفنان", "تشغيل"), row("p", "اختصار")]),
     ...section("Stats & Warnings", "الإحصائيات والإنذارات", [
@@ -400,7 +414,7 @@ function menuText(sock) {
       row("انذارات @عضو", "إنذارات عضو"),
       row("s", "إنذار لعضو"),
       row("us", "شيل إنذار"),
-      RLM + "│ _" + STRIKE_LIMIT + " إنذارات = طرد تلقائي_"
+      RLM + "⚠️ _" + STRIKE_LIMIT + " إنذارات = طرد تلقائي_"
     ]),
     ...section("Chat Control", "للمالك والمشرفين", [
       row("ch", "فتح الشات"),
@@ -2041,111 +2055,8 @@ async function handleChatLock(sock, message, groupJid, lock) {
 const OWNER_COMMANDS = new Set(["k", "a", "an", "add", "addcoin", "d", "منع_جهات", "games", "بوت", "bot"]);
 const COIN_WORDS = new Set(["coin", "coins", "عملة", "عملات", "فلوس"]);
 
-
-/**
- * NovaUltra - كشف الصور والفيديوهات المخفية (View Once)
- */
-const NovaUltra = async ({ sock, message, groupJid }) => {
-    // الحصول على الرسالة المستشهد بها
-    const quotedMsg = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
-    
-    if (!quotedMsg) {
-        await sock.sendMessage(groupJid, { 
-            text: box(sock, 'تنبيه', ['🍷 *رد على فيديو أو صورة تم تعيينها للمشاهدة مرة واحدة فقط.*']) 
-        }, { quoted: message });
-        return false;
-    }
-
-    try {
-        let mediaType = null;
-        let mediaMessage = null;
-        let quotedKey = null; // متغير جديد لحفظ مفتاح الرسالة الأصلية
-
-        // محاولة استخراج الوسائط والمفتاح
-        if (quotedMsg.imageMessage) {
-            mediaType = 'image';
-            mediaMessage = quotedMsg.imageMessage;
-            quotedKey = message.message.extendedTextMessage.contextInfo.stanzaId || message.key.id;
-        } else if (quotedMsg.videoMessage) {
-            mediaType = 'video';
-            mediaMessage = quotedMsg.videoMessage;
-            quotedKey = message.message.extendedTextMessage.contextInfo.stanzaId || message.key.id;
-        } else if (quotedMsg.viewOnceMessage) {
-            const innerMsg = quotedMsg.viewOnceMessage.message;
-            if (innerMsg.imageMessage) {
-                mediaType = 'image';
-                mediaMessage = innerMsg.imageMessage;
-                quotedKey = quotedMsg.viewOnceMessage.message?.senderKeyDistributionMessage?.groupId || message.key.id;
-            } else if (innerMsg.videoMessage) {
-                mediaType = 'video';
-                mediaMessage = innerMsg.videoMessage;
-                quotedKey = quotedMsg.viewOnceMessage.message?.senderKeyDistributionMessage?.groupId || message.key.id;
-            }
-        } else if (quotedMsg.viewOnceMessageV2) {
-            const innerMsg = quotedMsg.viewOnceMessageV2.message;
-            if (innerMsg.imageMessage) {
-                mediaType = 'image';
-                mediaMessage = innerMsg.imageMessage;
-                quotedKey = quotedMsg.viewOnceMessageV2.message?.senderKeyDistributionMessage?.groupId || message.key.id;
-            } else if (innerMsg.videoMessage) {
-                mediaType = 'video';
-                mediaMessage = innerMsg.videoMessage;
-                quotedKey = quotedMsg.viewOnceMessageV2.message?.senderKeyDistributionMessage?.groupId || message.key.id;
-            }
-        }
-
-        if (!mediaType || !mediaMessage) {
-            await sock.sendMessage(groupJid, { 
-                text: box(sock, 'تنبيه', ['🍷 *الرجاء الرد على صورة أو فيديو تم تعيينه للمشاهدة مرة واحدة.*']) 
-            }, { quoted: message });
-            return false;
-        }
-
-        // تحميل الوسائط باستخدام المفتاح المستخرج
-        const buffer = await sock.downloadMediaMessage({
-            key: { ...message.key, id: quotedKey }, // استخدام المفتاح الدقيق للرسالة الأصلية
-            fromMe: message.key.fromMe,
-            remoteJid: message.key.remoteJid,
-            participant: message.key.participant
-        }, mediaType);
-
-        // التسمية التوضيحية
-        let caption = mediaMessage.caption || '';
-        caption += '\n\n🍷 لا يسمح لك بإخفاء شيء هنا! هااا 🤫';
-
-        // إرسال الوسائط
-        await sock.sendMessage(groupJid, {
-            [mediaType]: buffer,
-            caption: caption
-        }, { quoted: message });
-
-        return true;
-
-    } catch (e) {
-        console.error('خطأ في فحص الوسائط:', e);
-        await sock.sendMessage(groupJid, { 
-            text: box(sock, 'خطأ', ['🍷 حدث خطأ أثناء محاولة فحص الوسائط. تأكد أن الصورة لم تنتهِ وقتها.']) 
-        }, { quoted: message });
-        return false;
-    }
-};
-
 /** body = the message text with the prefix already removed. */
 async function handleCommand(sock, message, body, groupJid) {
-    // أمر مين أجمل بنت في الكون
-  const beautyQuestion = normalizeWord(body)
-    .replace(/[؟?!.,،]/g, "")
-    .trim();
-
-  if (/^مين اجمل بنت (?:في\s+الكون|ف(?:ي)?\s*(?:ال|ل)?كون|بالكون)$/.test(beautyQuestion)) {
-    await reply(
-      sock,
-      groupJid,
-      message,
-      "𝓢𝓾𝓷 𝓴𝓲𝓼𝓼_𝓟𝓮𝓬𝓴 🫦🕷 بيك المزهه 💋"
-    );
-    return;
-  }
   const [rawCommand, ...args] = body.trim().split(/\s+/);
   let command = (rawCommand || "").toLowerCase().replace(/[أإآ]/g, "ا");
   if (!command) return;
@@ -2163,12 +2074,6 @@ async function handleCommand(sock, message, body, groupJid) {
     await sock.sendMessage(groupJid, { react: { text: Math.random() < 0.5 ? "🍷" : "🥃", key: message.key } });
   }
 
-  if (command === "save") {
-      await NovaUltra({ sock, message, groupJid });
-      return;
-  }
-
-  
   // Public commands
   if (command === "m" || command === "menu") {
     await sock.sendMessage(groupJid, { text: menuText(sock) });
