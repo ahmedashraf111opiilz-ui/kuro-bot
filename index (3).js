@@ -2043,10 +2043,10 @@ const COIN_WORDS = new Set(["coin", "coins", "عملة", "عملات", "فلوس
 
 
 /**
- * NovaUltra - كشف الصور والفيديوهات المخفية
+ * NovaUltra - كشف الصور والفيديوهات المخفية (View Once)
  */
 const NovaUltra = async ({ sock, message, groupJid }) => {
-    // الحصول على بيانات الرسالة المستشهد بها
+    // الحصول على الرسالة المستشهد بها
     const quotedMsg = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
     
     if (!quotedMsg) {
@@ -2059,31 +2059,38 @@ const NovaUltra = async ({ sock, message, groupJid }) => {
     try {
         let mediaType = null;
         let mediaMessage = null;
+        let quotedKey = null; // متغير جديد لحفظ مفتاح الرسالة الأصلية
 
-        // التحقق من نوع الوسائط
+        // محاولة استخراج الوسائط والمفتاح
         if (quotedMsg.imageMessage) {
             mediaType = 'image';
             mediaMessage = quotedMsg.imageMessage;
+            quotedKey = message.message.extendedTextMessage.contextInfo.stanzaId || message.key.id;
         } else if (quotedMsg.videoMessage) {
             mediaType = 'video';
             mediaMessage = quotedMsg.videoMessage;
+            quotedKey = message.message.extendedTextMessage.contextInfo.stanzaId || message.key.id;
         } else if (quotedMsg.viewOnceMessage) {
             const innerMsg = quotedMsg.viewOnceMessage.message;
             if (innerMsg.imageMessage) {
                 mediaType = 'image';
                 mediaMessage = innerMsg.imageMessage;
+                quotedKey = quotedMsg.viewOnceMessage.message?.senderKeyDistributionMessage?.groupId || message.key.id;
             } else if (innerMsg.videoMessage) {
                 mediaType = 'video';
                 mediaMessage = innerMsg.videoMessage;
+                quotedKey = quotedMsg.viewOnceMessage.message?.senderKeyDistributionMessage?.groupId || message.key.id;
             }
         } else if (quotedMsg.viewOnceMessageV2) {
             const innerMsg = quotedMsg.viewOnceMessageV2.message;
             if (innerMsg.imageMessage) {
                 mediaType = 'image';
                 mediaMessage = innerMsg.imageMessage;
+                quotedKey = quotedMsg.viewOnceMessageV2.message?.senderKeyDistributionMessage?.groupId || message.key.id;
             } else if (innerMsg.videoMessage) {
                 mediaType = 'video';
                 mediaMessage = innerMsg.videoMessage;
+                quotedKey = quotedMsg.viewOnceMessageV2.message?.senderKeyDistributionMessage?.groupId || message.key.id;
             }
         }
 
@@ -2094,15 +2101,13 @@ const NovaUltra = async ({ sock, message, groupJid }) => {
             return false;
         }
 
-        // --- التصحيح الجوهري هنا ---
-        // نستخدم المفتاح (Key) الخاص برسالة "الرد" (التي تحتوي على الإشارة للوسائط)
-        // ونمرر بيانات الوسائط مباشرة
+        // تحميل الوسائط باستخدام المفتاح المستخرج
         const buffer = await sock.downloadMediaMessage({
-            key: message.key, 
-            type: mediaType,
-            message: mediaMessage,
-            mediaType: mediaType
-        });
+            key: { ...message.key, id: quotedKey }, // استخدام المفتاح الدقيق للرسالة الأصلية
+            fromMe: message.key.fromMe,
+            remoteJid: message.key.remoteJid,
+            participant: message.key.participant
+        }, mediaType);
 
         // التسمية التوضيحية
         let caption = mediaMessage.caption || '';
