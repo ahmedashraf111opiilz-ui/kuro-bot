@@ -374,8 +374,8 @@ export function upgrade(k) {
 
 const MIN_BET = 10;
 const BET_COLORS = {
-  red: { label: "الأحمر", words: ["احمر", "حمر", "red"] },
-  blue: { label: "الأزرق", words: ["ازرق", "زرق", "blue"] }
+  red: { label: "🔴 *الأحمر*", words: ["احمر", "حمر", "red"] },
+  blue: { label: "🔵 *الأزرق*", words: ["ازرق", "زرق", "blue"] }
 };
 
 /** Reads "100 احمر", "احمر 100" or "كله ازرق" into { amount, color }. */
@@ -397,7 +397,7 @@ export function bet(k, args, rng = Math.random) {
   const { amount, color } = parseBet(args, k.gold);
 
   if (!amount || !color) {
-    return fail(title, "اكتب المبلغ واللون:", cmd("رهان 100 احمر"), cmd("رهان 100 ازرق"), cmd("رهان كله احمر"));
+    return fail(title, "اكتب المبلغ واللون:", "🔴 " + cmd("رهان 100 احمر"), "🔵 " + cmd("رهان 100 ازرق"), "🔥 " + cmd("رهان كله احمر"));
   }
   if (amount < MIN_BET) return fail(title, `أقل رهان ${MIN_BET} فلوس`);
   if (amount > k.gold) return fail(title, "فلوسك مش كفاية.", `معاك: ${fmt(k.gold)}`);
@@ -405,29 +405,29 @@ export function bet(k, args, rng = Math.random) {
   const outcome = rng() < 0.5 ? "red" : "blue";
   const picked = BET_COLORS[color];
   const landed = BET_COLORS[outcome];
-  const head = [`رهنت ${fmt(amount)} على ${picked.label}`, `النتيجة: ${landed.label}`, ""];
+  const head = [`اخترت ${picked.label}`, `وطلعت ${landed.label}`, ""];
 
   if (outcome === color) {
     k.gold += amount;
-    return result(title, [...head, `كسبت +${fmt(amount)} (الضعف)`, `رصيدك: ${fmt(k.gold)}`]);
+    return result(title, [...head, `🎉 مبروك! كسبت *${fmt(amount)}*`, `💰 رصيدك: *${fmt(k.gold)}*`]);
   }
   k.gold -= amount;
-  return result(title, [...head, `خسرت ${fmt(amount)}`, `رصيدك: ${fmt(k.gold)}`], false);
+  return result(title, [...head, `💸 راحت منك *${fmt(amount)}*، حظ أحلى المرة الجاية 🍀`, `💰 رصيدك: *${fmt(k.gold)}*`], false);
 }
 
 /* ───────────────────────── Views ───────────────────────── */
 
 export function kingdomView(k, now = Date.now(), { gain = 0, fresh = false, own = true } = {}) {
   const s = getStats(k);
-  const lines = ["", `*${kName(k)}*  ·  ليفل ${k.level}`, ""];
-  lines.push(`الفلوس: ${fmt(k.gold)}`);
-  lines.push(`الهجوم: ${fmt(s.atk)}  ·  الدفاع: ${fmt(s.def)}`);
-  lines.push(`الجنود: ${fmt(s.soldiers)}  ·  القوة: ${fmt(s.power)}`);
-  if (s.pets.length) lines.push(`الحيوانات: ${s.pets.join("، ")}`);
-  lines.push(`الدخل: ${fmt(s.income)} في الساعة`);
-  lines.push(`مرحلة الوحش: ${k.stage}`);
-  lines.push(`الحروب: فوز ${k.wins}  ·  خسارة ${k.losses}`);
-  if (k.shieldUntil > now) lines.push(`محمية لمدة ${fmtTime(k.shieldUntil - now)}`);
+  const lines = ["", `🏰 *${kName(k)}*  ·  ليفل *${k.level}*`, ""];
+  lines.push(`💰 الفلوس: *${fmt(k.gold)}*`);
+  lines.push(`📈 الدخل: *${fmt(s.income)}* في الساعة`, "");
+  lines.push(`🗡️ الهجوم: *${fmt(s.atk)}*  ·  🛡️ الدفاع: *${fmt(s.def)}*`);
+  lines.push(`🪖 الجنود: *${fmt(s.soldiers)}*  ·  💪 القوة: *${fmt(s.power)}*`);
+  if (s.pets.length) lines.push(`🐾 ${s.pets.join("، ")}`);
+  lines.push("", `👹 مرحلة الوحش: *${k.stage}*`);
+  lines.push(`🏆 فوز *${k.wins}*  ·  خسارة *${k.losses}*`);
+  if (k.shieldUntil > now) lines.push(`🔰 محمية لمدة ${fmtTime(k.shieldUntil - now)}`);
 
   if (own) {
     lines.push("");
